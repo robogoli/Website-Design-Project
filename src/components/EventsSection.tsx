@@ -2,10 +2,10 @@
 import React, { useState } from 'react';
 // Import Lucide icons representing venue, calling, refreshments, childcare, dates, and verification
 import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck } from 'lucide-react';
-// Import Forsyth County district union type for typed filter pills
-import { DistrictType } from '../types';
-// Import curated list of verified local Forsyth County community events
-import { COMMUNITY_EVENTS } from '../data/mockData';
+// Import Forsyth County district and civic category union types for typed filtering
+import { CategoryType, DistrictType } from '../types';
+// Import curated list of verified local Forsyth County community events and category labels
+import { CATEGORIES, CATEGORY_LABELS, COMMUNITY_EVENTS } from '../data/mockData';
 
 // Props interface providing a callback to launch the safe dialing modal
 interface EventsSectionProps {
@@ -73,6 +73,8 @@ function getEventRecencyBadge(dateStr: string): { label: string; style: string; 
 export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   // Currently selected county district filter ('all' displays every event)
   const [selectedDistrict, setSelectedDistrict] = useState<DistrictType | 'all'>('all');
+  // Currently selected civic category filter ('all' displays every category)
+  const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'all'>('all');
   // Toggle hiding past events when viewing upcoming gatherings
   const [upcomingOnly, setUpcomingOnly] = useState(true);
 
@@ -86,10 +88,13 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     'West Forsyth'
   ];
 
-  // Filter events matching district/recency and sort chronologically with nearest upcoming dates first
+  // Filter events matching district, category, and recency, sorted chronologically nearest to farthest
   const filteredEvents = COMMUNITY_EVENTS
     .filter((evt) => {
       if (selectedDistrict !== 'all' && evt.district !== selectedDistrict) {
+        return false;
+      }
+      if (selectedCategory !== 'all' && evt.category !== selectedCategory) {
         return false;
       }
       if (upcomingOnly) {
@@ -121,57 +126,116 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
           Upcoming community drives, food box distributions, and family nights around Cumming and Forsyth County. Every listed event has had its schedule and contact details independently verified with the organizer.
         </p>
 
-        {/* Responsive district filter: select dropdown on mobile, pill buttons on md+ screens */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2">
-          {/* Compact district dropdown shown on smaller screens */}
-          <div className="md:hidden w-full sm:w-auto sm:min-w-[220px]">
-            <label htmlFor="events-mobile-district" className="sr-only">
-              Filter events by district
-            </label>
-            <select
-              id="events-mobile-district"
-              value={selectedDistrict}
-              onChange={(e) => setSelectedDistrict(e.target.value as DistrictType | 'all')}
-              className="form-control py-2 text-xs font-semibold bg-white"
-            >
-              {districts.map((dist) => (
-                <option key={dist} value={dist}>
-                  {dist === 'all' ? 'All Districts' : dist}
-                </option>
-              ))}
-            </select>
+        {/* Responsive category & district filters: dropdowns on mobile, pills + category select on md+ screens */}
+        <div className="space-y-3 pt-2">
+          {/* Compact category & district dropdowns shown on smaller screens */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 md:hidden">
+            <div>
+              <label htmlFor="events-mobile-category" className="sr-only">
+                Filter events by category
+              </label>
+              <select
+                id="events-mobile-category"
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value as CategoryType | 'all')}
+                className="form-control py-2 text-xs font-semibold bg-white"
+              >
+                {CATEGORIES.map((cat) => {
+                  const count =
+                    cat.id === 'all'
+                      ? COMMUNITY_EVENTS.length
+                      : COMMUNITY_EVENTS.filter(e => e.category === cat.id).length;
+                  return (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.id === 'all' ? `All Categories (${count})` : `${cat.label} (${count})`}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="events-mobile-district" className="sr-only">
+                Filter events by district
+              </label>
+              <select
+                id="events-mobile-district"
+                value={selectedDistrict}
+                onChange={(e) => setSelectedDistrict(e.target.value as DistrictType | 'all')}
+                className="form-control py-2 text-xs font-semibold bg-white"
+              >
+                {districts.map((dist) => (
+                  <option key={dist} value={dist}>
+                    {dist === 'all' ? 'All Districts' : dist}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          {/* Horizontal pill strip shown on medium and desktop viewports */}
-          <div className="hidden md:flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs text-stone-500 font-medium mr-1">District:</span>
-            {districts.map((dist) => (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            {/* Horizontal district pill strip shown on medium and desktop viewports */}
+            <div className="hidden md:flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs text-stone-500 font-medium mr-1">District:</span>
+              {districts.map((dist) => (
+                <button
+                  key={dist}
+                  type="button"
+                  onClick={() => setSelectedDistrict(dist)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                    selectedDistrict === dist
+                      ? 'bg-amber-800 text-white font-semibold shadow-2xs'
+                      : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
+                  }`}
+                >
+                  {dist === 'all' ? 'All Districts' : dist}
+                </button>
+              ))}
+            </div>
+
+            {/* Category selector, upcoming toggle, and live event count */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="hidden md:block min-w-[210px]">
+                <label htmlFor="events-desktop-category" className="sr-only">
+                  Filter events by category
+                </label>
+                <select
+                  id="events-desktop-category"
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value as CategoryType | 'all')}
+                  className="form-control py-1.5 text-xs font-semibold bg-white"
+                >
+                  {CATEGORIES.map((cat) => {
+                    const count =
+                      cat.id === 'all'
+                        ? COMMUNITY_EVENTS.length
+                        : COMMUNITY_EVENTS.filter(e => e.category === cat.id).length;
+                    return (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.id === 'all' ? `All Categories (${count})` : `${cat.label} (${count})`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
               <button
-                key={dist}
                 type="button"
-                onClick={() => setSelectedDistrict(dist)}
-                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                  selectedDistrict === dist
-                    ? 'bg-amber-800 text-white font-semibold shadow-2xs'
-                    : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
+                onClick={() => setUpcomingOnly(prev => !prev)}
+                className={`px-3 py-1.5 sm:py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  upcomingOnly
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                    : 'bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200'
                 }`}
               >
-                {dist === 'all' ? 'All Districts' : dist}
+                {upcomingOnly ? 'Showing Upcoming & Today' : 'Showing All Dates'}
               </button>
-            ))}
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setUpcomingOnly(prev => !prev)}
-            className={`px-3 py-1.5 sm:py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer self-start sm:self-auto ${
-              upcomingOnly
-                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                : 'bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200'
-            }`}
-          >
-            {upcomingOnly ? 'Showing Upcoming & Today' : 'Showing All Dates'}
-          </button>
+              <span className="text-xs font-mono text-stone-500">
+                {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
+              </span>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -204,6 +268,10 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
 
                   <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
                     {evt.district}
+                  </span>
+
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-50/80 text-amber-900 border border-amber-200">
+                    {CATEGORY_LABELS[evt.category] || evt.category}
                   </span>
 
                   <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
@@ -259,10 +327,22 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
           );
         })}
 
-        {/* Empty state shown if a selected district has zero scheduled events */}
+        {/* Empty state shown if active filters match zero scheduled events */}
         {filteredEvents.length === 0 && (
-          <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-stone-500 text-xs">
-            No events found in {selectedDistrict}. Try selecting &ldquo;All Districts&rdquo;.
+          <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center text-stone-500 text-xs space-y-2">
+            <p>
+              No events found matching your current filters.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDistrict('all');
+                setSelectedCategory('all');
+              }}
+              className="text-amber-800 hover:text-amber-950 font-bold underline cursor-pointer"
+            >
+              Reset Event Filters
+            </button>
           </div>
         )}
       </div>

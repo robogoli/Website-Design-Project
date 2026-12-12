@@ -2,7 +2,7 @@
 import { useState, useMemo } from 'react';
 // Import domain interfaces for directory listings, civic categories, and county districts
 import { CategoryType, DistrictType } from '../types';
-// Import the comprehensive 213 verified community resources data array
+// Import the comprehensive 274 verified community resources data array
 import { COMMUNITY_RESOURCES } from '../data/mockData';
 // Import shared typo-tolerant, synonym-aware relevance scorer and immediate autocorrect engine
 import { scoreResourceMatch, autocorrectQuery } from '../utils/resourceSearch';
