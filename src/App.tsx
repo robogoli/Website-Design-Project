@@ -34,11 +34,10 @@ import { LoadingSkeleton } from './components/LoadingSkeleton';
 // Code-split heavy tab views with React.lazy to minimize the initial JavaScript download bundle
 const EventsSection = lazy(() => import('./components/EventsSection').then(m => ({ default: m.EventsSection })));
 const FeedbackSection = lazy(() => import('./components/FeedbackSection').then(m => ({ default: m.FeedbackSection })));
-const StandardsSection = lazy(() => import('./components/StandardsSection').then(m => ({ default: m.StandardsSection })));
 
 // Primary application component orchestrating directory views, navigation tabs, and modal states
 export function App() {
-  // Navigation tab state tracking the active screen: 'resources', 'events', 'feedback', or 'about'
+  // Navigation tab state tracking the active screen: 'resources', 'events', or 'feedback'
   const [currentTab, setCurrentTab] = useState<TabKey>('resources');
 
   // Deconstruct resource searching, immediate autocorrect, category filtering, starring, and community checkmark controls
@@ -647,13 +646,6 @@ export function App() {
               likedFeedbackIds={likedFeedbacks}
               initialResourceName={feedbackPrefillResource}
             />
-          </Suspense>
-        )}
-
-        {/* TAB 4: COPYRIGHT & STANDARDS (Lazy loaded with Suspense skeleton fallback) */}
-        {currentTab === 'about' && (
-          <Suspense fallback={<LoadingSkeleton />}>
-            <StandardsSection totalResourcesCount={allResources.length} />
           </Suspense>
         )}
       </main>

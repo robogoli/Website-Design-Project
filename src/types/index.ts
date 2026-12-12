@@ -121,24 +121,6 @@ export interface CommunityEvent {
   verificationSource?: string;
 }
 
-// Academic, municipal, or public policy source cited in the Standards view
-export interface ResearchCitation {
-  // Unique citation identifier
-  id: string;
-  // Title of the report or guideline
-  sourceTitle: string;
-  // Agency or institution that published the document
-  publishingBody: string;
-  // Publication year
-  year: number;
-  // External link to the original report
-  url: string;
-  // Summary of the core research takeaway
-  keyFinding: string;
-  // Explanation of how the finding informed CivicBridge's design
-  implementationInSite: string;
-}
-
 // Data model for resident-submitted tips, updates, and notes on the Community Board
 export interface UserFeedback {
   // Unique feedback entry identifier

@@ -362,47 +362,6 @@ textarea:focus-visible {
   background-color: var(--color-surface-subtle);
 }
 
-/* Scrollable rounded frame wrapping wide specification and licensing tables */
-.civic-table-wrapper {
-  overflow-x: auto;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  margin-top: 0.75rem;
-  background-color: #ffffff;
-}
-
-/* Full-width collapsed table layout for Standards documentation */
-.civic-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 0.8rem;
-}
-
-/* Table header cells with monospace uppercase column titles */
-.civic-table th {
-  background-color: var(--color-surface-subtle);
-  color: var(--color-text-main);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 0.65rem 0.85rem;
-  border-bottom: 1px solid var(--color-border);
-}
-
-/* Standard table data cells separated by hairline horizontal borders */
-.civic-table td {
-  padding: 0.65rem 0.85rem;
-  border-bottom: 1px solid var(--color-border);
-  color: var(--color-text-muted);
-}
-
-/* Omit bottom divider line on the final row of tables */
-.civic-table tr:last-child td {
-  border-bottom: none;
-}
-
 /* Full-viewport blurred backdrop centering active modal sheets */
 .modal-overlay {
   position: fixed;

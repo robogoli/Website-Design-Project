@@ -7,14 +7,13 @@ import {
   Search,
   Calendar,
   MessageSquareHeart,
-  FileCode2,
   HeartHandshake,
   Eye,
   Heart
 } from 'lucide-react';
 
 // Union type representing top-level navigation tabs across the application
-export type TabKey = 'resources' | 'events' | 'feedback' | 'about';
+export type TabKey = 'resources' | 'events' | 'feedback';
 
 // Props interface defining navigation callbacks, visitor greeting state, and cross-browser view/like counters
 interface NavbarProps {
@@ -158,21 +157,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <MessageSquareHeart className="w-3.5 h-3.5" />
               <span>Community Notes</span>
-            </button>
-
-            {/* Copyright, sources, and accessibility standards tab button */}
-            <button
-              type="button"
-              onClick={() => onSelectTab('about')}
-              className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                currentTab === 'about'
-                  ? 'bg-white text-stone-950 font-bold shadow-xs border border-stone-300 ring-1 ring-black/5'
-                  : 'text-stone-600 hover:text-stone-950 hover:bg-stone-200/90 font-medium'
-              }`}
-              aria-current={currentTab === 'about' ? 'page' : undefined}
-            >
-              <FileCode2 className="w-3.5 h-3.5" />
-              <span>Standards</span>
             </button>
           </nav>
 
