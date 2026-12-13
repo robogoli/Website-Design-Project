@@ -97,6 +97,38 @@ CREATE TABLE IF NOT EXISTS public.community_resources (
   updated_by UUID REFERENCES auth.users(id)
 );
 
+-- Ensure columns exist if community_resources already existed from an earlier schema
+ALTER TABLE public.community_resources
+  ADD COLUMN IF NOT EXISTS name TEXT,
+  ADD COLUMN IF NOT EXISTS category TEXT,
+  ADD COLUMN IF NOT EXISTS category_label TEXT,
+  ADD COLUMN IF NOT EXISTS tagline TEXT,
+  ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS address TEXT,
+  ADD COLUMN IF NOT EXISTS district TEXT,
+  ADD COLUMN IF NOT EXISTS phone TEXT,
+  ADD COLUMN IF NOT EXISTS email TEXT,
+  ADD COLUMN IF NOT EXISTS website TEXT,
+  ADD COLUMN IF NOT EXISTS hours TEXT,
+  ADD COLUMN IF NOT EXISTS eligibility TEXT,
+  ADD COLUMN IF NOT EXISTS source_url TEXT,
+  ADD COLUMN IF NOT EXISTS verification_date TEXT,
+  ADD COLUMN IF NOT EXISTS verification_source TEXT,
+  ADD COLUMN IF NOT EXISTS cost TEXT DEFAULT 'Free',
+  ADD COLUMN IF NOT EXISTS languages TEXT[] DEFAULT ARRAY['English'],
+  ADD COLUMN IF NOT EXISTS wheelchair_accessible BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS transit_accessible BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS image_url TEXT,
+  ADD COLUMN IF NOT EXISTS key_services TEXT[] DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS intake_requirements TEXT[] DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS is_emergency BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS published BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS archived BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id);
+
 ALTER TABLE public.community_resources ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.community_resources FROM PUBLIC, anon, authenticated;
@@ -166,6 +198,31 @@ CREATE TABLE IF NOT EXISTS public.community_events (
   updated_by UUID REFERENCES auth.users(id)
 );
 
+-- Ensure columns exist if community_events already existed from an earlier schema
+ALTER TABLE public.community_events
+  ADD COLUMN IF NOT EXISTS title TEXT,
+  ADD COLUMN IF NOT EXISTS date TEXT,
+  ADD COLUMN IF NOT EXISTS time TEXT,
+  ADD COLUMN IF NOT EXISTS start_time TEXT,
+  ADD COLUMN IF NOT EXISTS end_time TEXT,
+  ADD COLUMN IF NOT EXISTS location TEXT,
+  ADD COLUMN IF NOT EXISTS district TEXT,
+  ADD COLUMN IF NOT EXISTS category TEXT,
+  ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS organizer TEXT,
+  ADD COLUMN IF NOT EXISTS contact_phone TEXT,
+  ADD COLUMN IF NOT EXISTS registration_link TEXT,
+  ADD COLUMN IF NOT EXISTS free_refreshments BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS childcare_available BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS languages TEXT[] DEFAULT ARRAY['English'],
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS verification_date TEXT,
+  ADD COLUMN IF NOT EXISTS verification_source TEXT,
+  ADD COLUMN IF NOT EXISTS published BOOLEAN DEFAULT true,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id);
+
 ALTER TABLE public.community_events ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.community_events FROM PUBLIC, anon, authenticated;
@@ -223,6 +280,19 @@ CREATE TABLE IF NOT EXISTS public.admin_notes (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Ensure columns exist if admin_notes already existed from an earlier schema
+ALTER TABLE public.admin_notes
+  ADD COLUMN IF NOT EXISTS title TEXT,
+  ADD COLUMN IF NOT EXISTS content TEXT DEFAULT '',
+  ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'General',
+  ADD COLUMN IF NOT EXISTS tags TEXT[] DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS due_date DATE,
+  ADD COLUMN IF NOT EXISTS is_completed BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES auth.users(id) DEFAULT auth.uid(),
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();
+
 ALTER TABLE public.admin_notes ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.admin_notes FROM PUBLIC, anon;
@@ -249,6 +319,17 @@ CREATE TABLE IF NOT EXISTS public.admin_activity_logs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Ensure columns exist if admin_activity_logs already existed from an earlier schema
+ALTER TABLE public.admin_activity_logs
+  ADD COLUMN IF NOT EXISTS action TEXT,
+  ADD COLUMN IF NOT EXISTS entity_type TEXT,
+  ADD COLUMN IF NOT EXISTS entity_id TEXT,
+  ADD COLUMN IF NOT EXISTS entity_title TEXT,
+  ADD COLUMN IF NOT EXISTS details TEXT,
+  ADD COLUMN IF NOT EXISTS admin_user_id UUID REFERENCES auth.users(id) DEFAULT auth.uid(),
+  ADD COLUMN IF NOT EXISTS admin_email TEXT,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+
 ALTER TABLE public.admin_activity_logs ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.admin_activity_logs FROM PUBLIC, anon, authenticated;
@@ -272,6 +353,29 @@ CREATE POLICY "Admins can insert activity logs"
   );
 
 -- 7. Allow authorized admins to update status and delete inappropriate community_feedbacks
+ALTER TABLE public.community_feedbacks ENABLE ROW LEVEL SECURITY;
+
+-- Remove unnecessary anonymous and PUBLIC privileges (notably TRUNCATE, which bypasses RLS)
+REVOKE DELETE, UPDATE, TRUNCATE, REFERENCES, TRIGGER
+ON TABLE public.community_feedbacks
+FROM PUBLIC, anon;
+
+-- Remove unnecessary elevated privileges from authenticated users
+REVOKE TRUNCATE, REFERENCES, TRIGGER
+ON TABLE public.community_feedbacks
+FROM authenticated;
+
+-- Preserve public visitor access
+GRANT SELECT, INSERT
+ON TABLE public.community_feedbacks
+TO anon;
+
+-- Allow authenticated users to perform admin moderation,
+-- with RLS restricting UPDATE/DELETE operations to active admins
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON TABLE public.community_feedbacks
+TO authenticated;
+
 DROP POLICY IF EXISTS "Admins can update community feedback status" ON public.community_feedbacks;
 CREATE POLICY "Admins can update community feedback status"
   ON public.community_feedbacks
