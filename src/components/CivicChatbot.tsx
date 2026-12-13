@@ -8,10 +8,14 @@ import {
   Send,
   Sparkles,
   ArrowUpRight,
+  ArrowDown,
   Phone,
   Info,
   ShieldCheck,
-  Star
+  Star,
+  Maximize2,
+  Minimize2,
+  Expand
 } from 'lucide-react';
 // Import domain type for Forsyth County community resource records
 import { CategoryType, ResourceItem } from '../types';
@@ -499,6 +503,9 @@ function rankFoodResources(query: string): ResourceItem[] {
     .map(item => item.res);
 }
 
+// Supported sizing presets for the chatbot dialog plus custom drag dimensions
+type ChatSizeMode = 'compact' | 'large' | 'maximized' | 'custom';
+
 // Interactive local directory guide widget helping neighbors search Forsyth County resources
 export const CivicChatbot: React.FC<CivicChatbotProps> = ({
   onSelectResource,
@@ -514,8 +521,27 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
   // Displays animated typing dots briefly while computing directory matches
   const [isTyping, setIsTyping] = useState(false);
 
+  // Controls dialog dimensions via preset modes or custom drag-to-resize dimensions
+  const [sizeMode, setSizeMode] = useState<ChatSizeMode>('compact');
+  // Stores exact pixel width and height when the user drags the resize handle
+  const [customSize, setCustomSize] = useState<{ width: number; height: number } | null>(null);
+  // Displays a dismissible prompt asking the user if they want to maximize the chat
+  const [showMaximizePrompt, setShowMaximizePrompt] = useState(true);
+  // Tracks whether a newly posted guide reply is waiting for the user without auto-scrolling
+  const [hasNewAnswer, setHasNewAnswer] = useState(false);
+  // Stores the DOM key of the latest guide answer so the user can jump straight to it
+  const [latestAnswerId, setLatestAnswerId] = useState<string | null>(null);
+  // Controls visibility of the collapsible search tips box above the input bar
+  const [showSearchTips, setShowSearchTips] = useState(false);
+
   // Stores the active reply delay timer ID for safe cleanup and cancellation
   const timerRef = useRef<number | null>(null);
+  // Ref pointing to the dialog container for measuring bounds during drag-resize
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Ref pointing to the scrollable message thread container
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  // Map of message IDs to their rendered DOM nodes for targeted jump-to-answer scrolling
+  const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Tracks resource IDs whose full details panel is expanded inside a chat card
   const [expandedResources, setExpandedResources] = useState<Set<string>>(new Set());
@@ -547,9 +573,6 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
     }
   ]);
 
-  // Ref pointing to the bottom sentinel element inside the scrollable thread
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-
   // Toggle a string ID inside any Set-backed React state hook
   const toggleSetId = (
     setter: React.Dispatch<React.SetStateAction<Set<string>>>,
@@ -566,13 +589,6 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
     });
   };
 
-  // Automatically scroll to the newest message or typing indicator when drawer updates
-  useEffect(() => {
-    if (isOpen) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages, isOpen, isTyping]);
-
   // Clear any pending simulated typing timeout if the component unmounts
   useEffect(() => {
     return () => {
@@ -581,6 +597,75 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
       }
     };
   }, []);
+
+  // Scroll smoothly to the top of the latest guide answer only when the user asks to view it
+  const handleJumpToAnswer = () => {
+    if (latestAnswerId && messageRefs.current[latestAnswerId]) {
+      messageRefs.current[latestAnswerId]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      });
+    } else if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({
+        top: scrollContainerRef.current.scrollHeight,
+        behavior: 'smooth'
+      });
+    }
+    setHasNewAnswer(false);
+  };
+
+  // Dismiss the new-answer notice automatically once the user scrolls to view the latest reply
+  const handleThreadScroll = () => {
+    if (!hasNewAnswer || !latestAnswerId || !scrollContainerRef.current) return;
+    const container = scrollContainerRef.current;
+    const target = messageRefs.current[latestAnswerId];
+    if (!target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    if (targetRect.top <= containerRect.bottom - 40) {
+      setHasNewAnswer(false);
+    }
+  };
+
+  // Apply one of the quick size presets (compact, large, or full-screen maximized)
+  const handleSelectSizePreset = (mode: Exclude<ChatSizeMode, 'custom'>) => {
+    setSizeMode(mode);
+    setCustomSize(null);
+    if (mode !== 'compact') {
+      setShowMaximizePrompt(false);
+    }
+  };
+
+  // Handle pointer dragging on the top-left corner grip to resize width and height freely
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    const dialogEl = dialogRef.current;
+    if (!dialogEl) return;
+
+    const rect = dialogEl.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startWidth = rect.width;
+    const startHeight = rect.height;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const maxWidth = Math.max(320, window.innerWidth - 24);
+      const maxHeight = Math.max(360, window.innerHeight - 24);
+      const nextWidth = Math.min(maxWidth, Math.max(320, Math.round(startWidth + (startX - moveEvent.clientX))));
+      const nextHeight = Math.min(maxHeight, Math.max(360, Math.round(startHeight + (startY - moveEvent.clientY))));
+      setSizeMode('custom');
+      setCustomSize({ width: nextWidth, height: nextHeight });
+      setShowMaximizePrompt(false);
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  };
 
   // Process a visitor message, handle pagination or follow-up context, and append the directory reply
   const handleSendMessage = (textToSend?: string) => {
@@ -693,17 +778,18 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
         }
       }
 
-      // Format timestamp for the guide response bubble
+      // Format timestamp and unique message ID for the guide response bubble
       const guideTimestamp = new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit'
       });
+      const guideMessageId = `guide-${Date.now()}`;
 
-      // Append formatted guide reply with matched resource cards and prompt chips
+      // Append guide reply without auto-scrolling and notify the user that the answer is ready
       setMessages(prev => [
         ...prev,
         {
-          id: `guide-${Date.now()}`,
+          id: guideMessageId,
           sender: 'guide',
           text: responseText,
           timestamp: guideTimestamp,
@@ -711,6 +797,8 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
           examplePrompts
         }
       ]);
+      setLatestAnswerId(guideMessageId);
+      setHasNewAnswer(true);
 
       setIsTyping(false);
       timerRef.current = null;
@@ -826,40 +914,105 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
         </button>
       )}
 
-      {/* Expanded directory guide dialog */}
+      {/* Expanded directory guide dialog supporting presets, custom drag-resizing, and non-scrolling answer alerts */}
       {isOpen && (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-label="CivicBridge Interactive Guide"
-          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 w-[calc(100vw-2rem)] sm:w-[420px] h-[560px] max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200 print:hidden"
+          style={
+            sizeMode === 'custom' && customSize
+              ? { width: `${customSize.width}px`, height: `${customSize.height}px` }
+              : undefined
+          }
+          className={`fixed z-50 bg-white rounded-2xl shadow-2xl border border-stone-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200 print:hidden ${
+            sizeMode === 'maximized'
+              ? 'inset-2 sm:inset-4 md:inset-6 w-auto h-auto'
+              : sizeMode === 'large'
+              ? 'bottom-3 right-3 sm:bottom-6 sm:right-6 w-[calc(100vw-1.5rem)] sm:w-[640px] md:w-[740px] h-[82vh] max-h-[90vh]'
+              : sizeMode === 'custom'
+              ? 'bottom-3 right-3 sm:bottom-6 sm:right-6 max-w-[calc(100vw-1.5rem)] max-h-[calc(100vh-1.5rem)]'
+              : 'bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[420px] h-[560px] max-h-[85vh]'
+          }`}
         >
-          {/* Dialog header showing guide branding, active directory count, and close button */}
-          <header className="bg-amber-800 text-white px-4 py-3.5 flex items-center justify-between shrink-0 shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <div className="p-1.5 bg-amber-700/80 rounded-lg">
+          {/* Corner drag handle allowing the user to resize width and height freely to their liking */}
+          {sizeMode !== 'maximized' && (
+            <button
+              type="button"
+              onPointerDown={handleResizePointerDown}
+              title="Drag to resize chat window"
+              aria-label="Drag corner to resize chat window"
+              className="absolute top-1 left-1 z-20 w-5 h-5 rounded-tl-xl flex items-center justify-center text-amber-200/80 hover:text-white hover:bg-amber-700/70 cursor-nwse-resize touch-none transition-colors"
+            >
+              <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M2 8L8 2M2 4.5L4.5 2" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+
+          {/* Dialog header showing guide branding, active directory count, size controls, and close button */}
+          <header className="bg-amber-800 text-white px-4 py-3.5 pl-6 flex items-center justify-between gap-2 shrink-0 shadow-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="p-1.5 bg-amber-700/80 rounded-lg shrink-0">
                 <MessageCircle className="w-5 h-5 text-amber-100" />
               </div>
 
-              <div>
-                <h2 className="text-sm font-bold font-serif leading-tight">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold font-serif leading-tight truncate">
                   CivicBridge Guide
                 </h2>
 
-                <span className="text-[11px] text-amber-200/90 flex items-center gap-1 font-mono">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  Active · {COMMUNITY_RESOURCES.length} Local Places in Forsyth County
+                <span className="text-[11px] text-amber-200/90 flex items-center gap-1 font-mono truncate">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                  Active · {COMMUNITY_RESOURCES.length} Local Places
                 </span>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="p-1.5 text-amber-200 hover:text-white hover:bg-amber-700/60 rounded-lg transition-colors cursor-pointer"
-              aria-label="Close guide"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Toggle medium expanded size */}
+              <button
+                type="button"
+                onClick={() => handleSelectSizePreset(sizeMode === 'large' ? 'compact' : 'large')}
+                title={sizeMode === 'large' ? 'Restore default width' : 'Wider reading view'}
+                aria-label={sizeMode === 'large' ? 'Restore default width' : 'Wider reading view'}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  sizeMode === 'large'
+                    ? 'bg-amber-950/60 text-white'
+                    : 'text-amber-200 hover:text-white hover:bg-amber-700/60'
+                }`}
+              >
+                <Expand className="w-4 h-4" />
+              </button>
+
+              {/* Toggle full-viewport maximize mode */}
+              <button
+                type="button"
+                onClick={() => handleSelectSizePreset(sizeMode === 'maximized' ? 'compact' : 'maximized')}
+                title={sizeMode === 'maximized' ? 'Restore chat size' : 'Maximize chat to full screen'}
+                aria-label={sizeMode === 'maximized' ? 'Restore chat size' : 'Maximize chat to full screen'}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  sizeMode === 'maximized'
+                    ? 'bg-amber-950/60 text-white'
+                    : 'text-amber-200 hover:text-white hover:bg-amber-700/60'
+                }`}
+              >
+                {sizeMode === 'maximized' ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="p-1.5 text-amber-200 hover:text-white hover:bg-amber-700/60 rounded-lg transition-colors cursor-pointer"
+                aria-label="Close guide"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </header>
 
           {/* Horizontally scrollable quick-topic suggestion chips */}
@@ -879,8 +1032,68 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
             ))}
           </div>
 
+          {/* Prompt inviting the visitor to maximize or freely drag-resize the window to their liking */}
+          {showMaximizePrompt && sizeMode === 'compact' && (
+            <div className="bg-amber-50/90 border-b border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-amber-950 shrink-0">
+              <div className="min-w-0">
+                <span className="font-semibold">Want more room to read answers?</span>{' '}
+                <span className="text-amber-900/80 hidden sm:inline">
+                  Maximize or drag the top-left corner to resize to your liking.
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSelectSizePreset('large')}
+                  className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 font-semibold text-amber-900 cursor-pointer"
+                >
+                  Wider
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSizePreset('maximized')}
+                  className="px-2 py-0.5 rounded-md bg-amber-800 hover:bg-amber-900 text-white font-semibold cursor-pointer"
+                >
+                  Maximize
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMaximizePrompt(false)}
+                  className="p-0.5 text-amber-800/70 hover:text-amber-950 cursor-pointer"
+                  aria-label="Dismiss maximize suggestion"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Reset/preset strip shown when the user custom-resized or expanded the dialog */}
+          {sizeMode !== 'compact' && (
+            <div className="bg-stone-100 border-b border-stone-200 px-3 py-1 flex items-center justify-between gap-2 text-[10.5px] text-stone-600 shrink-0">
+              <span>
+                {sizeMode === 'custom'
+                  ? 'Custom size · Drag top-left corner anytime to adjust'
+                  : sizeMode === 'maximized'
+                  ? 'Full-screen view'
+                  : 'Expanded view · Drag top-left corner to adjust'}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectSizePreset('compact')}
+                className="font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
+              >
+                Reset size
+              </button>
+            </div>
+          )}
+
           {/* Scrollable message thread containing bubbles, resource cards, and follow-up prompts */}
-          <div className="flex-1 p-3.5 overflow-y-auto space-y-3.5 bg-stone-50/50">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleThreadScroll}
+            className="flex-1 p-3.5 overflow-y-auto space-y-3.5 bg-stone-50/50"
+          >
             {messages.map(msg => {
               // Personalize the initial welcome greeting when the visitor has saved a name
               const displayText =
@@ -891,6 +1104,9 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
               return (
                 <div
                   key={msg.id}
+                  ref={el => {
+                    messageRefs.current[msg.id] = el;
+                  }}
                   className={`flex flex-col ${
                     msg.sender === 'user' ? 'items-end' : 'items-start'
                   }`}
@@ -1151,7 +1367,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
               );
             })}
 
-            {/* Animated bouncing typing indicator displayed while looking up results */}
+            {/* Status indicator informing user while lookup runs without forcing scroll */}
             {isTyping && (
               <div className="flex items-center gap-1.5 p-3 max-w-[80px] bg-white border border-stone-200 rounded-2xl rounded-tl-none">
                 <span className="w-1.5 h-1.5 bg-amber-800 rounded-full animate-bounce"></span>
@@ -1159,32 +1375,71 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
                 <span className="w-1.5 h-1.5 bg-amber-800 rounded-full animate-bounce [animation-delay:0.3s]"></span>
               </div>
             )}
-
-            {/* Empty anchor element targeted by automatic smooth scroll */}
-            <div ref={messagesEndRef} />
           </div>
 
-          {/* Search tips banner above the input bar */}
-          <div className="mx-3 mb-2 rounded-xl border-2 border-amber-300 bg-amber-50 p-3">
-            <div className="flex items-center gap-2 mb-2">
-              <Info className="h-5 w-5 text-amber-800 shrink-0" />
-
-              <h3 className="text-sm font-bold text-amber-950">
-                How to Search CivicBridge
-              </h3>
+          {/* Non-scrolling answer-ready alert bar notifying the user that a reply is below */}
+          {hasNewAnswer && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-3 mt-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 flex items-center justify-between gap-2 text-xs text-emerald-950 shadow-xs shrink-0"
+            >
+              <span className="font-semibold">
+                Your answer is ready below.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleJumpToAnswer}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold transition-colors cursor-pointer"
+                >
+                  <span>View answer</span>
+                  <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHasNewAnswer(false)}
+                  className="p-0.5 text-emerald-800/70 hover:text-emerald-950 cursor-pointer"
+                  aria-label="Dismiss answer notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
+          )}
 
-            <p className="text-xs text-amber-950 mb-2">
-              Describe the service you need. CivicBridge searches its
-              community resource directory and displays matching listings.
-            </p>
+          {/* Collapsible search tips banner above the input bar */}
+          <div className="mx-3 mt-2 mb-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSearchTips(prev => !prev)}
+              aria-expanded={showSearchTips}
+              className="w-full flex items-center justify-between gap-2 text-xs font-bold text-amber-950 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Info className="h-4 w-4 text-amber-800 shrink-0" />
+                <span>How to Search CivicBridge</span>
+              </span>
+              <span className="text-[11px] font-semibold text-amber-800 underline">
+                {showSearchTips ? 'Hide' : 'Show tips'}
+              </span>
+            </button>
 
-            <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-amber-950">
-              <p><strong>Food:</strong> groceries, pantry</p>
-              <p><strong>Housing:</strong> rent, shelter</p>
-              <p><strong>Healthcare:</strong> medical, clinic</p>
-              <p><strong>Jobs:</strong> employment, resume</p>
-            </div>
+            {showSearchTips && (
+              <div className="mt-2 pt-2 border-t border-amber-200">
+                <p className="text-xs text-amber-950 mb-1.5">
+                  Describe the service you need. CivicBridge searches its
+                  community resource directory and displays matching listings.
+                </p>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-amber-950">
+                  <p><strong>Food:</strong> groceries, pantry</p>
+                  <p><strong>Housing:</strong> rent, shelter</p>
+                  <p><strong>Healthcare:</strong> medical, clinic</p>
+                  <p><strong>Jobs:</strong> employment, resume</p>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Bottom message composer form */}
