@@ -37,6 +37,8 @@ FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.admin_users TO authenticated;
 
 -- Allow authenticated users to inspect only their own admin_users record
+DROP POLICY IF EXISTS "Admins can read their own record"
+ON public.admin_users;
 DROP POLICY IF EXISTS "Admins can read own admin record" ON public.admin_users;
 CREATE POLICY "Admins can read own admin record"
   ON public.admin_users
@@ -99,6 +101,7 @@ CREATE TABLE IF NOT EXISTS public.community_resources (
 
 -- Ensure columns exist if community_resources already existed from an earlier schema
 ALTER TABLE public.community_resources
+  ADD COLUMN IF NOT EXISTS id TEXT,
   ADD COLUMN IF NOT EXISTS name TEXT,
   ADD COLUMN IF NOT EXISTS category TEXT,
   ADD COLUMN IF NOT EXISTS category_label TEXT,
@@ -200,6 +203,7 @@ CREATE TABLE IF NOT EXISTS public.community_events (
 
 -- Ensure columns exist if community_events already existed from an earlier schema
 ALTER TABLE public.community_events
+  ADD COLUMN IF NOT EXISTS id TEXT,
   ADD COLUMN IF NOT EXISTS title TEXT,
   ADD COLUMN IF NOT EXISTS date TEXT,
   ADD COLUMN IF NOT EXISTS time TEXT,
@@ -282,6 +286,7 @@ CREATE TABLE IF NOT EXISTS public.admin_notes (
 
 -- Ensure columns exist if admin_notes already existed from an earlier schema
 ALTER TABLE public.admin_notes
+  ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS title TEXT,
   ADD COLUMN IF NOT EXISTS content TEXT DEFAULT '',
   ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'General',
@@ -295,7 +300,9 @@ ALTER TABLE public.admin_notes
 
 ALTER TABLE public.admin_notes ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.admin_notes FROM PUBLIC, anon;
+REVOKE ALL ON TABLE public.admin_notes
+FROM PUBLIC, anon, authenticated;
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.admin_notes TO authenticated;
 
 DROP POLICY IF EXISTS "Admins only full access to internal notes" ON public.admin_notes;
@@ -321,6 +328,7 @@ CREATE TABLE IF NOT EXISTS public.admin_activity_logs (
 
 -- Ensure columns exist if admin_activity_logs already existed from an earlier schema
 ALTER TABLE public.admin_activity_logs
+  ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid(),
   ADD COLUMN IF NOT EXISTS action TEXT,
   ADD COLUMN IF NOT EXISTS entity_type TEXT,
   ADD COLUMN IF NOT EXISTS entity_id TEXT,
