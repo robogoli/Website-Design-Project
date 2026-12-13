@@ -148,8 +148,15 @@ export function useFeedback() {
         // Map database column names (snake_case) to application types (camelCase)
         const formatted: UserFeedback[] = liveFeedbacks.map(mapFeedbackRow);
 
-        // Combine live cloud notes with verified baseline community notes
-        setFeedbacks([...formatted, ...INITIAL_COMMUNITY_FEEDBACKS]);
+        // Combine cloud notes with baseline notes without duplicate IDs
+        const cloudFeedbackIds = new Set(formatted.map((item) => item.id));
+
+        setFeedbacks([
+          ...formatted,
+          ...INITIAL_COMMUNITY_FEEDBACKS.filter(
+            (item) => !cloudFeedbackIds.has(item.id)
+          ),
+        ]);
       }
     }
 

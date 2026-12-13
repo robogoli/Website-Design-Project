@@ -42,7 +42,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setStatusMessage('');
     try {
       await onImportBaselineData();
-      setStatusMessage('Baseline resources and events were synchronized to Supabase successfully.');
+      setStatusMessage('Baseline resources, events, and feedback were synchronized to Supabase successfully.');
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : 'Unable to import baseline data right now.'

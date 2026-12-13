@@ -2,7 +2,12 @@
 import { supabase } from './supabase';
 // Import domain interfaces and fallback baseline collections
 import type { CategoryType, DistrictType, ResourceItem, UserFeedback } from '../types';
-import { CATEGORY_LABELS, COMMUNITY_RESOURCES, COMMUNITY_EVENTS } from '../data/mockData';
+import {
+  CATEGORY_LABELS,
+  COMMUNITY_RESOURCES,
+  COMMUNITY_EVENTS,
+  INITIAL_COMMUNITY_FEEDBACKS,
+} from '../data/mockData';
 // Import typed Admin models
 import type {
   AdminActivityLog,
@@ -552,6 +557,33 @@ export async function importBaselineEvents(adminUserId?: string): Promise<number
 
   if (error) throw error;
   return payloads.length;
+}
+
+// Migrate verified baseline community feedback notes into Supabase without overwriting existing rows
+export async function importBaselineFeedback(): Promise<number> {
+  const payload = INITIAL_COMMUNITY_FEEDBACKS.map((item) => ({
+    id: item.id,
+    user_name: item.userName,
+    resource_name: item.resourceName ?? null,
+    category: item.category,
+    rating: item.rating,
+    message: item.message,
+    is_anonymous: item.isAnonymous,
+    submitted_at: item.submittedAt,
+    status: item.status,
+    likes_count: item.likesCount ?? 0,
+  }));
+
+  const { error } = await supabase
+    .from('community_feedbacks')
+    .upsert(payload, {
+      onConflict: 'id',
+      ignoreDuplicates: true,
+    });
+
+  if (error) throw error;
+
+  return payload.length;
 }
 
 // Fetch private internal administrator notes ordered pinned-first then newest updated

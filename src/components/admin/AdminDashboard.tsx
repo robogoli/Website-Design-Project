@@ -15,6 +15,7 @@ import {
   fetchAdminResources,
   fetchSiteStatsSnapshot,
   importBaselineEvents,
+  importBaselineFeedback,
   importBaselineResources,
   recordActivityLog,
   saveAdminNote,
@@ -354,11 +355,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleImportAllBaseline = async () => {
     const resCount = await importBaselineResources(adminUserId);
     const evtCount = await importBaselineEvents(adminUserId);
+    const feedbackCount = await importBaselineFeedback();
+
     await logAction({
-      action: 'Baseline Directory & Events Synced',
+      action: 'Baseline Directory, Events & Feedback Synced',
       entityType: 'system',
-      details: `${resCount} resources and ${evtCount} events imported`
+      details: `${resCount} resources, ${evtCount} events, and ${feedbackCount} feedback notes imported`
     });
+
     await loadDashboardData();
   };
 
