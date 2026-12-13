@@ -190,6 +190,18 @@ async function startServer(): Promise<void> {
   app.use('/api', apiRouter);
   app.use(`${BASE_PATH}/api`, apiRouter);
 
+  // Serve root favicon requests cleanly even when Vite's base path is /Website-Design-Project/
+  const staticAssetRoot = path.resolve(
+    process.cwd(),
+    process.env.NODE_ENV === 'production' ? 'dist' : 'public'
+  );
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    res.sendFile(path.join(staticAssetRoot, 'favicon.ico'));
+  });
+  app.get('/favicon.svg', (_req: Request, res: Response) => {
+    res.sendFile(path.join(staticAssetRoot, 'favicon.svg'));
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     // Attach Vite dev middlewares dynamically during local development
     const { createServer: createViteServer } = await import('vite');
