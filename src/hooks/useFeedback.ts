@@ -148,15 +148,8 @@ export function useFeedback() {
         // Map database column names (snake_case) to application types (camelCase)
         const formatted: UserFeedback[] = liveFeedbacks.map(mapFeedbackRow);
 
-        // Combine cloud notes with baseline notes without duplicate IDs
-        const cloudFeedbackIds = new Set(formatted.map((item) => item.id));
-
-        setFeedbacks([
-          ...formatted,
-          ...INITIAL_COMMUNITY_FEEDBACKS.filter(
-            (item) => !cloudFeedbackIds.has(item.id)
-          ),
-        ]);
+        // Use Supabase as the source of truth for community feedback
+        setFeedbacks(formatted);
       }
     }
 
@@ -211,6 +204,27 @@ export function useFeedback() {
                 : f
             )
           );
+        }
+      )
+      // Listen for deleted feedback records
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'community_feedbacks' },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string } | null)?.id;
+          if (!deletedId) return;
+
+          // Immediately remove deleted feedback from the public board
+          setFeedbacks(prev =>
+            prev.filter(feedback => feedback.id !== deletedId)
+          );
+
+          // Remove its local liked status too
+          setLikedFeedbacks(prev => {
+            const updated = { ...prev };
+            delete updated[deletedId];
+            return updated;
+          });
         }
       )
       // Subscribe to the real-time event channel
