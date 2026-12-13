@@ -80,9 +80,9 @@ export const EventTable: React.FC<EventTableProps> = ({
                   <td className={`px-4 ${padY} min-w-[220px]`}>
                     <div className="flex items-center gap-1.5">
                       <p className="font-semibold text-stone-900 leading-snug">{evt.title}</p>
-                      {evt.registrationLink && (
+                      {evt.registrationLink && /^https?:\/\//i.test(evt.registrationLink.trim()) && (
                         <a
-                          href={evt.registrationLink}
+                          href={evt.registrationLink.trim()}
                           target="_blank"
                           rel="noopener noreferrer"
                           title="Open registration link"

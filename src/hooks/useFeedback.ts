@@ -86,8 +86,8 @@ function isTestFeedback(item: { id?: string; message?: string }): boolean {
 
 // Custom hook managing community notes, Supabase cloud synchronization, and live alerts
 export function useFeedback() {
-  // State storing the list of community notes, initialized with verified baseline feedback
-  const [feedbacks, setFeedbacks] = useState<UserFeedback[]>(INITIAL_COMMUNITY_FEEDBACKS);
+  // Start empty so deleted cloud notes never flash before Supabase responds
+  const [feedbacks, setFeedbacks] = useState<UserFeedback[]>([]);
   
   // State dictionary tracking which notes the current visitor has upvoted
   const [likedFeedbacks, setLikedFeedbacks] = useState<Record<string, boolean>>({});
@@ -150,6 +150,9 @@ export function useFeedback() {
 
         // Use Supabase as the source of truth for community feedback
         setFeedbacks(formatted);
+      } else if (error && active) {
+        console.error('Error loading community feedback:', error);
+        setFeedbacks(INITIAL_COMMUNITY_FEEDBACKS);
       }
     }
 
@@ -188,21 +191,17 @@ export function useFeedback() {
           });
         }
       )
-      // Listen for update events (such as real-time upvote counter increments)
+      // Listen for update events (such as upvote counter increments or admin status verification)
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'community_feedbacks' },
         (payload) => {
-          // Extract updated row data from payload
-          const updatedItem = payload.new;
+          const updatedRow = payload.new as FeedbackRow;
+          if (isTestFeedback({ id: updatedRow.id, message: updatedRow.message })) return;
+          const mapped = mapFeedbackRow(updatedRow);
 
-          // Update matching feedback item's like counter in React state
           setFeedbacks(prev =>
-            prev.map(f =>
-              f.id === updatedItem.id
-                ? { ...f, likesCount: updatedItem.likes_count ?? 0 }
-                : f
-            )
+            prev.map(f => (f.id === mapped.id ? mapped : f))
           );
         }
       )

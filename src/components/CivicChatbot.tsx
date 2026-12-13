@@ -1259,9 +1259,9 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
                                     {res.intakeRequirements?.join(', ') || 'Contact provider for details'}
                                   </p>
 
-                                  {res.website && (
+                                  {res.website && /^https?:\/\//i.test(res.website.trim()) && (
                                     <a
-                                      href={res.website}
+                                      href={res.website.trim()}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="inline-block text-amber-800 font-bold underline"

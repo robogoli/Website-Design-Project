@@ -1,5 +1,5 @@
-// Import React hooks for state management, Supabase loading, and Realtime sync
-import React, { useCallback, useEffect, useState } from 'react';
+// Import React hooks for state management, Supabase loading, and debounced Realtime sync
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 // Import Supabase client and admin API helpers
 import { supabase } from '../../utils/supabase';
 import {
@@ -115,7 +115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Helper appending audit log entries when enabled
+  // Helper appending audit log entries without blocking UI responsiveness
   const logAction = useCallback(
     async (params: {
       action: string;
@@ -125,17 +125,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       details?: string;
     }) => {
       if (!preferences.enableAuditLogging) return;
-      const inserted = await recordActivityLog({
-        ...params,
-        adminUserId,
-        adminEmail
-      });
-      if (inserted) {
-        setActivityLogs((prev) => [inserted, ...prev]);
+      try {
+        const inserted = await recordActivityLog({
+          ...params,
+          adminUserId,
+          adminEmail
+        });
+        if (inserted) {
+          setActivityLogs((prev) => [inserted, ...prev]);
+        }
+      } catch {
+        // Keep primary admin actions succeeding even if audit logging fails
       }
     },
     [preferences.enableAuditLogging, adminUserId, adminEmail]
   );
+
+  // Refs for debouncing bursts of Realtime updates (e.g. Delete All Feedback or baseline sync)
+  const statsDebounceRef = useRef<number | null>(null);
+  const feedbackDebounceRef = useRef<number | null>(null);
 
   // Load all admin datasets from Supabase cleanly
   const loadDashboardData = useCallback(async () => {
@@ -165,36 +173,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, []);
 
   useEffect(() => {
+    let active = true;
     loadDashboardData();
 
-    // Subscribe to live public stats and feedback updates while working in the admin console
+    // Subscribe to live public stats and feedback updates with debounced refreshes
     const channel = supabase
       .channel('admin-live-sync')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'site_stats' },
         () => {
-          fetchSiteStatsSnapshot().then(setSiteStats).catch(() => {});
+          if (statsDebounceRef.current !== null) {
+            window.clearTimeout(statsDebounceRef.current);
+          }
+          statsDebounceRef.current = window.setTimeout(() => {
+            statsDebounceRef.current = null;
+            fetchSiteStatsSnapshot()
+              .then((snapshot) => {
+                if (active) setSiteStats(snapshot);
+              })
+              .catch(() => {});
+          }, 200);
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'community_feedbacks' },
         () => {
-          fetchAdminFeedback().then(setFeedbacks).catch(() => {});
+          if (feedbackDebounceRef.current !== null) {
+            window.clearTimeout(feedbackDebounceRef.current);
+          }
+          feedbackDebounceRef.current = window.setTimeout(() => {
+            feedbackDebounceRef.current = null;
+            fetchAdminFeedback()
+              .then((rows) => {
+                if (active) setFeedbacks(rows);
+              })
+              .catch(() => {});
+          }, 200);
         }
       )
       .subscribe();
 
     return () => {
+      active = false;
+      if (statsDebounceRef.current !== null) {
+        window.clearTimeout(statsDebounceRef.current);
+        statsDebounceRef.current = null;
+      }
+      if (feedbackDebounceRef.current !== null) {
+        window.clearTimeout(feedbackDebounceRef.current);
+        feedbackDebounceRef.current = null;
+      }
       supabase.removeChannel(channel);
     };
   }, [loadDashboardData]);
 
-  // Resource save / edit / verify / publish / archive handler
+  // Resource save / edit / verify / publish / archive handler with optimistic updates and rollback
   const handleSaveResource = async (resource: AdminResourceRecord, isNew: boolean) => {
-    const previous = resources.find((r) => r.id === resource.id);
-    const saved = await upsertAdminResource(resource, adminUserId);
+    const previousSnapshot = resources;
+    const previous = previousSnapshot.find((r) => r.id === resource.id);
+
+    if (!isNew) {
+      setResources((prev) =>
+        prev.map((item) => (item.id === resource.id ? resource : item))
+      );
+    }
+
+    let saved: AdminResourceRecord;
+    try {
+      saved = await upsertAdminResource(resource, adminUserId);
+    } catch (err) {
+      setResources(previousSnapshot);
+      throw err;
+    }
+
     setResources((prev) =>
       isNew
         ? [saved, ...prev]
@@ -212,7 +265,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     }
 
-    await logAction({
+    void logAction({
       action,
       entityType: 'resource',
       entityId: saved.id,
@@ -221,11 +274,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Resource permanent deletion handler
+  // Resource permanent deletion handler with optimistic removal and rollback
   const handleDeleteResource = async (resource: AdminResourceRecord) => {
-    await deleteAdminResource(resource.id);
+    const previousSnapshot = resources;
     setResources((prev) => prev.filter((item) => item.id !== resource.id));
-    await logAction({
+
+    try {
+      await deleteAdminResource(resource.id);
+    } catch (err) {
+      setResources(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'Resource Deleted',
       entityType: 'resource',
       entityId: resource.id,
@@ -233,10 +294,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Event save / edit / publish handler
+  // Event save / edit / publish handler with optimistic updates and rollback
   const handleSaveEvent = async (eventItem: AdminEventRecord, isNew: boolean) => {
-    const previous = events.find((e) => e.id === eventItem.id);
-    const saved = await upsertAdminEvent(eventItem, adminUserId);
+    const previousSnapshot = events;
+    const previous = previousSnapshot.find((e) => e.id === eventItem.id);
+
+    if (!isNew) {
+      setEvents((prev) =>
+        prev.map((item) => (item.id === eventItem.id ? eventItem : item))
+      );
+    }
+
+    let saved: AdminEventRecord;
+    try {
+      saved = await upsertAdminEvent(eventItem, adminUserId);
+    } catch (err) {
+      setEvents(previousSnapshot);
+      throw err;
+    }
+
     setEvents((prev) =>
       isNew
         ? [saved, ...prev]
@@ -248,7 +324,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       action = saved.published ? 'Event Published' : 'Event Unpublished';
     }
 
-    await logAction({
+    void logAction({
       action,
       entityType: 'event',
       entityId: saved.id,
@@ -257,11 +333,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Event permanent deletion handler
+  // Event permanent deletion handler with optimistic removal and rollback
   const handleDeleteEvent = async (eventItem: AdminEventRecord) => {
-    await deleteAdminEvent(eventItem.id);
+    const previousSnapshot = events;
     setEvents((prev) => prev.filter((item) => item.id !== eventItem.id));
-    await logAction({
+
+    try {
+      await deleteAdminEvent(eventItem.id);
+    } catch (err) {
+      setEvents(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'Event Deleted',
       entityType: 'event',
       entityId: eventItem.id,
@@ -269,11 +353,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Private note create / edit / pin / complete handler
+  // Private note create / edit / pin / complete handler with optimistic updates and rollback
   const handleSaveNote = async (
     note: Omit<AdminNote, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => {
-    const saved = await saveAdminNote(note);
+    const previousSnapshot = notes;
+
+    if (note.id) {
+      setNotes((prev) => {
+        const next = prev.map((item) =>
+          item.id === note.id
+            ? {
+                ...item,
+                ...note,
+                updatedAt: new Date().toISOString()
+              }
+            : item
+        );
+        return [...next].sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+      });
+    }
+
+    let saved: AdminNote;
+    try {
+      saved = await saveAdminNote(note);
+    } catch (err) {
+      setNotes(previousSnapshot);
+      throw err;
+    }
+
     setNotes((prev) => {
       const exists = prev.some((item) => item.id === saved.id);
       const next = exists
@@ -282,7 +390,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return [...next].sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
     });
 
-    await logAction({
+    void logAction({
       action: note.id ? 'Internal Note Updated' : 'Internal Note Created',
       entityType: 'note',
       entityId: saved.id,
@@ -290,11 +398,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Private note permanent deletion handler
+  // Private note permanent deletion handler with optimistic removal and rollback
   const handleDeleteNote = async (note: AdminNote) => {
-    await deleteAdminNote(note.id);
+    const previousSnapshot = notes;
     setNotes((prev) => prev.filter((item) => item.id !== note.id));
-    await logAction({
+
+    try {
+      await deleteAdminNote(note.id);
+    } catch (err) {
+      setNotes(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'Internal Note Deleted',
       entityType: 'note',
       entityId: note.id,
@@ -302,16 +418,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Feedback status moderation handler
+  // Feedback status moderation handler with optimistic update and rollback
   const handleUpdateFeedbackStatus = async (
     item: AdminFeedbackRecord,
     status: UserFeedback['status']
   ) => {
-    await updateFeedbackStatus(item.id, status);
+    const previousSnapshot = feedbacks;
     setFeedbacks((prev) =>
       prev.map((fb) => (fb.id === item.id ? { ...fb, status } : fb))
     );
-    await logAction({
+
+    try {
+      await updateFeedbackStatus(item.id, status);
+    } catch (err) {
+      setFeedbacks(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'Feedback Status Updated',
       entityType: 'feedback',
       entityId: item.id,
@@ -320,11 +444,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Feedback permanent deletion handler
+  // Feedback permanent deletion handler with optimistic removal and rollback
   const handleDeleteFeedback = async (item: AdminFeedbackRecord) => {
-    await deleteFeedbackSubmission(item.id);
+    const previousSnapshot = feedbacks;
     setFeedbacks((prev) => prev.filter((fb) => fb.id !== item.id));
-    await logAction({
+
+    try {
+      await deleteFeedbackSubmission(item.id);
+    } catch (err) {
+      setFeedbacks(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'Feedback Submission Deleted',
       entityType: 'feedback',
       entityId: item.id,
@@ -332,36 +464,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Delete all community feedback submissions permanently
+  // Delete all community feedback submissions permanently with optimistic clear and rollback
   const handleDeleteAllFeedback = async () => {
-    const deletedCount = await deleteAllFeedbackSubmissions();
+    const previousSnapshot = feedbacks;
     setFeedbacks([]);
-    await logAction({
+
+    let deletedCount = 0;
+    try {
+      deletedCount = await deleteAllFeedbackSubmissions();
+    } catch (err) {
+      setFeedbacks(previousSnapshot);
+      throw err;
+    }
+
+    void logAction({
       action: 'All Feedback Deleted',
       entityType: 'feedback',
       details: `${deletedCount} feedback submission(s) permanently removed`
     });
   };
 
-  // Baseline mockData migration handlers
+  // Baseline mockData migration handlers refreshing only affected datasets
   const handleImportResources = async () => {
     const count = await importBaselineResources(adminUserId);
-    await logAction({
+    const resData = await fetchAdminResources();
+    setResources(resData.resources);
+    void logAction({
       action: 'Baseline Resources Imported',
       entityType: 'system',
       details: `${count} directory listings synced to Supabase`
     });
-    await loadDashboardData();
   };
 
   const handleImportEvents = async () => {
     const count = await importBaselineEvents(adminUserId);
-    await logAction({
+    const evtData = await fetchAdminEvents();
+    setEvents(evtData.events);
+    void logAction({
       action: 'Baseline Events Imported',
       entityType: 'system',
       details: `${count} community events synced to Supabase`
     });
-    await loadDashboardData();
   };
 
   const handleImportAllBaseline = async () => {
@@ -369,13 +512,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const evtCount = await importBaselineEvents(adminUserId);
     const feedbackCount = await importBaselineFeedback();
 
-    await logAction({
+    const [resData, evtData, fbData] = await Promise.all([
+      fetchAdminResources(),
+      fetchAdminEvents(),
+      fetchAdminFeedback()
+    ]);
+
+    setResources(resData.resources);
+    setEvents(evtData.events);
+    setFeedbacks(fbData);
+
+    void logAction({
       action: 'Baseline Directory, Events & Feedback Synced',
       entityType: 'system',
       details: `${resCount} resources, ${evtCount} events, and ${feedbackCount} feedback notes imported`
     });
-
-    await loadDashboardData();
   };
 
   return (

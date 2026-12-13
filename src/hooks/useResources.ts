@@ -27,12 +27,24 @@ export function useResources() {
   // Hydrate published, non-archived resources from Supabase and listen for live admin updates
   useEffect(() => {
     let active = true;
+    let refreshTimer: number | null = null;
 
     const loadPublished = async () => {
-      const liveRows = await fetchPublishedResources();
-      if (active && liveRows && liveRows.length > 0) {
-        setDirectoryResources(liveRows);
+      const result = await fetchPublishedResources();
+      if (!active) return;
+      if (!result.tableMissing && !result.hasError) {
+        setDirectoryResources(result.resources);
       }
+    };
+
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        loadPublished();
+      }, 200);
     };
 
     loadPublished();
@@ -42,14 +54,15 @@ export function useResources() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'community_resources' },
-        () => {
-          loadPublished();
-        }
+        scheduleRefresh
       )
       .subscribe();
 
     return () => {
       active = false;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
       supabase.removeChannel(channel);
     };
   }, []);

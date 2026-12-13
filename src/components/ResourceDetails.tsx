@@ -59,10 +59,14 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
   // Attach focus-trap hook so the first focusable control receives focus and previous focus is restored on close
   const dialogRef = useFocusTrap<HTMLDivElement>(true);
 
+  // Validate external URLs strictly against http/https protocols
+  const isSafeHttpUrl = (url?: string): url is string =>
+    Boolean(url && /^https?:\/\//i.test(url.trim()));
+
   // Extract a readable hostname from an external verification URL
   const formatDomain = (url: string) => {
     try {
-      return new URL(url).hostname.replace('www.', '');
+      return new URL(url.trim()).hostname.replace('www.', '');
     } catch {
       return url;
     }
@@ -200,11 +204,11 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             <span className="text-stone-800">{resource.hours}</span>
           </div>
 
-          {resource.website && (
+          {isSafeHttpUrl(resource.website) && (
             <div className="resource-contact-row">
               <Globe className="w-4 h-4 text-stone-400 shrink-0" aria-hidden="true" />
               <a
-                href={resource.website}
+                href={resource.website.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-amber-800 hover:text-amber-950 font-semibold inline-flex items-center gap-1 underline text-xs"
@@ -260,11 +264,11 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
         </div>
 
         {/* Authoritative public source domain link */}
-        {resource.sourceUrl && (
+        {isSafeHttpUrl(resource.sourceUrl) && (
           <div className="text-xs text-stone-500 pt-1 flex items-center justify-between border-t border-stone-100">
             <span className="font-mono text-[11px]">Primary Source Record:</span>
             <a
-              href={resource.sourceUrl}
+              href={resource.sourceUrl.trim()}
               target="_blank"
               rel="noopener noreferrer"
               className="text-amber-800 hover:text-amber-950 font-medium inline-flex items-center gap-1 underline text-[11px] font-mono break-all"

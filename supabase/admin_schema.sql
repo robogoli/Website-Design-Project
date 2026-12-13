@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS public.community_resources (
 
 ALTER TABLE public.community_resources ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON TABLE public.community_resources FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.community_resources TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_resources TO authenticated;
+
 DROP POLICY IF EXISTS "Public can read published active resources" ON public.community_resources;
 CREATE POLICY "Public can read published active resources"
   ON public.community_resources
@@ -164,6 +168,10 @@ CREATE TABLE IF NOT EXISTS public.community_events (
 
 ALTER TABLE public.community_events ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON TABLE public.community_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.community_events TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_events TO authenticated;
+
 DROP POLICY IF EXISTS "Public can read published events" ON public.community_events;
 CREATE POLICY "Public can read published events"
   ON public.community_events
@@ -217,6 +225,9 @@ CREATE TABLE IF NOT EXISTS public.admin_notes (
 
 ALTER TABLE public.admin_notes ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON TABLE public.admin_notes FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.admin_notes TO authenticated;
+
 DROP POLICY IF EXISTS "Admins only full access to internal notes" ON public.admin_notes;
 CREATE POLICY "Admins only full access to internal notes"
   ON public.admin_notes
@@ -239,6 +250,9 @@ CREATE TABLE IF NOT EXISTS public.admin_activity_logs (
 );
 
 ALTER TABLE public.admin_activity_logs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.admin_activity_logs FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE public.admin_activity_logs TO authenticated;
 
 DROP POLICY IF EXISTS "Admins can read activity logs" ON public.admin_activity_logs;
 CREATE POLICY "Admins can read activity logs"
@@ -273,7 +287,7 @@ CREATE POLICY "Admins can delete community feedback"
   TO authenticated
   USING (public.is_admin());
 
--- 8. Enable Realtime broadcast for live public sync on resources and events
+-- 8. Enable Realtime broadcast for live public sync on resources, events, and feedback
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -294,5 +308,15 @@ BEGIN
       AND tablename = 'community_events'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.community_events;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'community_feedbacks'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.community_feedbacks;
   END IF;
 END $$;

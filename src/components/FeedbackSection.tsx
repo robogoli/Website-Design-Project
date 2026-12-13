@@ -1,5 +1,5 @@
-// Import React hooks for managing feedback form state and smooth feed scrolling
-import React, { useState, useRef } from 'react';
+// Import React hooks for managing feedback form state, timers, and smooth feed scrolling
+import React, { useEffect, useState, useRef } from 'react';
 // Import Lucide icons for community board controls, privacy toggle, validation alerts, and upvotes
 import {
   MessageSquare,
@@ -65,15 +65,30 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
   const [error, setError] = useState('');
   // Temporary success banner flag shown after submitting a note
   const [success, setSuccess] = useState(false);
+  // Prevent duplicate submissions while waiting on Supabase
+  const [isSubmitting, setIsSubmitting] = useState(false);
   // Ref targeting the scrollable community feed container
   const feedRef = useRef<HTMLDivElement>(null);
+  // Ref holding auto-dismiss timeout so unmount clears pending timers cleanly
+  const successTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
 
   // Validate and submit a new community note to Supabase and update local UI state
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     // Prevent native browser page reload on form submit
     e.preventDefault();
-    // Clear any prior validation error before re-checking
+    if (isSubmitting) return;
+
+    // Clear any prior validation error or confirmation before re-checking
     setError('');
+    setSuccess(false);
 
     // Require a name unless the author opted into anonymous posting
     if (!isAnonymous && !name.trim()) {
@@ -87,23 +102,40 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
       return;
     }
 
-    // Forward sanitized feedback payload to parent hook
-    onSubmitFeedback({
-      userName: isAnonymous ? 'A Friendly Neighbor' : name.trim(),
-      isAnonymous,
-      category,
-      resourceName: resourceName.trim() || undefined,
-      rating,
-      message: message.trim()
-    });
+    setIsSubmitting(true);
+    try {
+      // Await Supabase insert before clearing the draft or showing success
+      await onSubmitFeedback({
+        userName: isAnonymous ? 'A Friendly Neighbor' : name.trim(),
+        isAnonymous,
+        category,
+        resourceName: resourceName.trim() || undefined,
+        rating,
+        message: message.trim()
+      });
 
-    // Clear the message textarea and show confirmation alert for 4 seconds
-    setMessage('');
-    setSuccess(true);
-    setTimeout(() => setSuccess(false), 4000);
+      // Clear the message textarea and show confirmation alert for 4 seconds
+      setMessage('');
+      setSuccess(true);
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+      successTimerRef.current = window.setTimeout(() => {
+        setSuccess(false);
+        successTimerRef.current = null;
+      }, 4000);
 
-    // Smoothly scroll the feed back to the top so the new note appears in view
-    feedRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      // Smoothly scroll the feed back to the top so the new note appears in view
+      feedRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to post your note right now. Please try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -334,10 +366,11 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
               <div className="pt-2">
                 <button
                   type="submit"
-                  className="btn btn-primary w-full py-2.5 text-xs font-semibold shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={isSubmitting}
+                  className="btn btn-primary w-full py-2.5 text-xs font-semibold shadow-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Post to Community Board</span>
+                  <span>{isSubmitting ? 'Posting Note...' : 'Post to Community Board'}</span>
                 </button>
               </div>
             </form>

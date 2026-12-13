@@ -83,12 +83,24 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   // Hydrate published events from Supabase and subscribe to live admin changes
   useEffect(() => {
     let active = true;
+    let refreshTimer: number | null = null;
 
     const loadEvents = async () => {
-      const liveRows = await fetchPublishedEvents();
-      if (active && liveRows && liveRows.length > 0) {
-        setEventsList(liveRows);
+      const result = await fetchPublishedEvents();
+      if (!active) return;
+      if (!result.tableMissing && !result.hasError) {
+        setEventsList(result.events);
       }
+    };
+
+    const scheduleRefresh = () => {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        loadEvents();
+      }, 200);
     };
 
     loadEvents();
@@ -98,14 +110,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'community_events' },
-        () => {
-          loadEvents();
-        }
+        scheduleRefresh
       )
       .subscribe();
 
     return () => {
       active = false;
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+      }
       supabase.removeChannel(channel);
     };
   }, []);
@@ -182,8 +195,8 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 {CATEGORIES.map((cat) => {
                   const count =
                     cat.id === 'all'
-                      ? COMMUNITY_EVENTS.length
-                      : COMMUNITY_EVENTS.filter(e => e.category === cat.id).length;
+                      ? eventsList.length
+                      : eventsList.filter(e => e.category === cat.id).length;
                   return (
                     <option key={cat.id} value={cat.id}>
                       {cat.id === 'all' ? `All Categories (${count})` : `${cat.label} (${count})`}
@@ -247,8 +260,8 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                   {CATEGORIES.map((cat) => {
                     const count =
                       cat.id === 'all'
-                        ? COMMUNITY_EVENTS.length
-                        : COMMUNITY_EVENTS.filter(e => e.category === cat.id).length;
+                        ? eventsList.length
+                        : eventsList.filter(e => e.category === cat.id).length;
                     return (
                       <option key={cat.id} value={cat.id}>
                         {cat.id === 'all' ? `All Categories (${count})` : `${cat.label} (${count})`}

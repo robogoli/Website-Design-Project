@@ -301,8 +301,20 @@ function mapActivityRow(row: ActivityDbRow): AdminActivityLog {
   };
 }
 
+export interface PublishedResourcesResult {
+  resources: ResourceItem[];
+  tableMissing: boolean;
+  hasError: boolean;
+}
+
+export interface PublishedEventsResult {
+  events: AdminEventRecord[];
+  tableMissing: boolean;
+  hasError: boolean;
+}
+
 // Fetch published, non-archived resources for the public CivicBridge website
-export async function fetchPublishedResources(): Promise<ResourceItem[] | null> {
+export async function fetchPublishedResources(): Promise<PublishedResourcesResult> {
   const { data, error } = await supabase
     .from('community_resources')
     .select('*')
@@ -310,23 +322,27 @@ export async function fetchPublishedResources(): Promise<ResourceItem[] | null> 
     .eq('archived', false)
     .order('name', { ascending: true });
 
-  // Return null so callers cleanly fall back to mockData when table is missing or empty
   if (error) {
-    if (!isMissingTableError(error)) {
+    const missing = isMissingTableError(error);
+    if (!missing) {
       console.error('Error loading published resources:', error);
     }
-    return null;
+    return {
+      resources: [],
+      tableMissing: missing,
+      hasError: true
+    };
   }
 
-  if (!data || data.length === 0) {
-    return null;
-  }
-
-  return (data as ResourceDbRow[]).map(mapResourceRow);
+  return {
+    resources: ((data ?? []) as ResourceDbRow[]).map(mapResourceRow),
+    tableMissing: false,
+    hasError: false
+  };
 }
 
 // Fetch published community events for the public CivicBridge website
-export async function fetchPublishedEvents(): Promise<AdminEventRecord[] | null> {
+export async function fetchPublishedEvents(): Promise<PublishedEventsResult> {
   const { data, error } = await supabase
     .from('community_events')
     .select('*')
@@ -334,17 +350,22 @@ export async function fetchPublishedEvents(): Promise<AdminEventRecord[] | null>
     .order('created_at', { ascending: false });
 
   if (error) {
-    if (!isMissingTableError(error)) {
+    const missing = isMissingTableError(error);
+    if (!missing) {
       console.error('Error loading published events:', error);
     }
-    return null;
+    return {
+      events: [],
+      tableMissing: missing,
+      hasError: true
+    };
   }
 
-  if (!data || data.length === 0) {
-    return null;
-  }
-
-  return (data as EventDbRow[]).map(mapEventRow);
+  return {
+    events: ((data ?? []) as EventDbRow[]).map(mapEventRow),
+    tableMissing: false,
+    hasError: false
+  };
 }
 
 // Probe which admin schema tables have already been provisioned in Supabase

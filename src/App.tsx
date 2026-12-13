@@ -13,6 +13,8 @@ import { useFeedback } from './hooks/useFeedback';
 import { useSiteStats } from './hooks/useSiteStats';
 // Import typo-recovery category suggestions helper
 import { suggestSearchCorrections } from './utils/resourceSearch';
+// Import shared Supabase client for auth session state listener
+import { supabase } from './utils/supabase';
 
 // Import layout navigation header and footer components
 import { Navbar, TabKey } from './components/Navbar';
@@ -71,7 +73,9 @@ function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
 
   useEffect(() => {
     let active = true;
-    import('./utils/isAdmin').then(({ checkAdminAccess }) =>
+
+    import('./utils/isAdmin').then(({ checkAdminAccess }) => {
+      if (!active) return;
       checkAdminAccess().then((result) => {
         if (!active) return;
         setAuthState({
@@ -83,10 +87,26 @@ function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
           role: result.adminRecord?.role ?? 'admin',
           error: result.error
         });
-      })
-    );
+      });
+    });
+
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT') {
+        setAuthState({
+          checking: false,
+          isAdmin: false,
+          userId: '',
+          email: ''
+        });
+      }
+    });
+
     return () => {
       active = false;
+      subscription.unsubscribe();
     };
   }, []);
 
@@ -202,8 +222,17 @@ function PublicApp() {
     toggleSiteLike
   } = useSiteStats();
 
-  // Active resource item selected for viewing full contact, eligibility, and verification details in modal
-  const [activeResource, setActiveResource] = useState<ResourceItem | null>(null);
+  // Active resource ID synced against live directory records so Realtime edits/deletions update or close the modal
+  const [activeResourceId, setActiveResourceId] = useState<string | null>(null);
+  const activeResource: ResourceItem | null = activeResourceId
+    ? allResources.find((r) => r.id === activeResourceId) ?? null
+    : null;
+
+  useEffect(() => {
+    if (activeResourceId && !activeResource) {
+      setActiveResourceId(null);
+    }
+  }, [activeResourceId, activeResource]);
 
   // Pre-filled resource name when transitioning from a listing directly to the feedback submission form
   const [feedbackPrefillResource, setFeedbackPrefillResource] = useState('');
@@ -353,7 +382,7 @@ function PublicApp() {
           setShowWelcomeModal(false);
         } else if (activeResource) {
           // Close resource detail sheet
-          setActiveResource(null);
+          setActiveResourceId(null);
         }
       }
     };
@@ -596,7 +625,7 @@ function PublicApp() {
                     <ResourceCard
                       key={`starred-${res.id}`}
                       resource={res}
-                      onSelect={setActiveResource}
+                      onSelect={(selected) => setActiveResourceId(selected.id)}
                       onCall={handleInitiateCall}
                       isStarred={true}
                       onToggleStar={toggleStarResource}
@@ -670,7 +699,7 @@ function PublicApp() {
                       <ResourceCard
                         key={res.id}
                         resource={res}
-                        onSelect={setActiveResource}
+                        onSelect={(selected) => setActiveResourceId(selected.id)}
                         onCall={handleInitiateCall}
                         isStarred={!!starredResources[res.id]}
                         onToggleStar={toggleStarResource}
@@ -769,7 +798,7 @@ function PublicApp() {
       {activeResource && (
         <ResourceDetails
           resource={activeResource}
-          onClose={() => setActiveResource(null)}
+          onClose={() => setActiveResourceId(null)}
           onCall={handleInitiateCall}
           isQuickChecked={userConfirmations[activeResource.id]}
           onQuickCheck={(id) => toggleUserConfirmation(id)}
@@ -777,7 +806,7 @@ function PublicApp() {
           onToggleStar={toggleStarResource}
           feedbacks={feedbacks}
           onSuggestUpdate={(name) => {
-            setActiveResource(null);
+            setActiveResourceId(null);
             setFeedbackPrefillResource(name);
             setCurrentTab('feedback');
           }}
@@ -868,7 +897,7 @@ function PublicApp() {
       {/* Interactive directory guide assistant connected to live published resources */}
       <CivicChatbot
         resources={allResources}
-        onSelectResource={(res) => setActiveResource(res)}
+        onSelectResource={(res) => setActiveResourceId(res.id)}
         onInitiateCall={handleInitiateCall}
         userName={userName}
         starredResources={starredResources}
@@ -916,8 +945,14 @@ export function App() {
   }, []);
 
   const handleReturnPublic = () => {
-    const cleanPath = window.location.pathname.replace(/\/admin\/?$/i, '/') || '/';
-    window.history.replaceState(null, '', cleanPath);
+    const url = new URL(window.location.href);
+    url.pathname = url.pathname.replace(/\/admin\/?$/i, '/') || '/';
+    url.searchParams.delete('admin');
+    if (/^#\/admin(\/|$)/i.test(url.hash)) {
+      url.hash = '';
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(null, '', nextUrl);
     setIsAdminRoute(false);
   };
 

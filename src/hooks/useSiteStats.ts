@@ -68,14 +68,15 @@ async function fetchExistingVisitorStats(visitorId: string): Promise<SiteStatsRo
     return null;
   }
 
-  // Determine whether the visitor has liked the site from the database row or persisted cache
+  // Determine whether the visitor has liked the site from the database row, falling back to cache only on query error
   const storedLikedFlag = readStorage(`${VISITOR_LIKED_STORAGE_PREFIX}${visitorId}`);
-  const hasLikedFromDb = !likeResult.error && Boolean(likeResult.data);
-  const resolvedHasLiked = hasLikedFromDb || storedLikedFlag === 'true';
+  const resolvedHasLiked = !likeResult.error
+    ? Boolean(likeResult.data)
+    : storedLikedFlag === 'true';
 
-  // Keep the local liked cache synchronized when the database explicitly confirms a like row
-  if (hasLikedFromDb) {
-    writeStorage(`${VISITOR_LIKED_STORAGE_PREFIX}${visitorId}`, 'true');
+  // Keep the local liked cache synchronized with the authoritative database state
+  if (!likeResult.error) {
+    writeStorage(`${VISITOR_LIKED_STORAGE_PREFIX}${visitorId}`, String(resolvedHasLiked));
   }
 
   return {
