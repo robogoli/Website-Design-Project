@@ -7,6 +7,7 @@ import {
   deleteAdminEvent,
   deleteAdminNote,
   deleteAdminResource,
+  deleteAllFeedbackSubmissions,
   deleteFeedbackSubmission,
   fetchActivityLogs,
   fetchAdminEvents,
@@ -331,6 +332,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
+  // Delete all community feedback submissions permanently
+  const handleDeleteAllFeedback = async () => {
+    const deletedCount = await deleteAllFeedbackSubmissions();
+    setFeedbacks([]);
+    await logAction({
+      action: 'All Feedback Deleted',
+      entityType: 'feedback',
+      details: `${deletedCount} feedback submission(s) permanently removed`
+    });
+  };
+
   // Baseline mockData migration handlers
   const handleImportResources = async () => {
     const count = await importBaselineResources(adminUserId);
@@ -450,6 +462,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           compactTables={preferences.compactTables}
           onUpdateStatus={handleUpdateFeedbackStatus}
           onDeleteFeedback={handleDeleteFeedback}
+          onDeleteAllFeedback={handleDeleteAllFeedback}
         />
       )}
 

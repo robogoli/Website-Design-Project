@@ -701,6 +701,18 @@ export async function deleteFeedbackSubmission(id: string): Promise<void> {
   if (error) throw error;
 }
 
+// Permanently delete all community feedback submissions from Supabase
+export async function deleteAllFeedbackSubmissions(): Promise<number> {
+  const { data, error } = await supabase
+    .from('community_feedbacks')
+    .delete()
+    .not('id', 'is', null)
+    .select('id');
+
+  if (error) throw error;
+  return data?.length ?? 0;
+}
+
 // Fetch the live singleton public site_stats snapshot
 export async function fetchSiteStatsSnapshot(): Promise<SiteStatsSnapshot> {
   const { data, error } = await supabase
