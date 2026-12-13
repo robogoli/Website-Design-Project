@@ -6,10 +6,9 @@
 -- Run this script once in your Supabase SQL Editor.
 -- ============================================================================
 
--- 1. Ensure admin_users table has expected columns if already created, or create cleanly
+-- 1. Ensure admin_users table uses user_id as its single primary identity
 CREATE TABLE IF NOT EXISTS public.admin_users (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT UNIQUE,
   display_name TEXT,
   role TEXT NOT NULL DEFAULT 'admin',
@@ -18,13 +17,24 @@ CREATE TABLE IF NOT EXISTS public.admin_users (
 );
 
 -- Add missing columns safely if admin_users already existed with a simpler structure
-ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
-ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS email TEXT;
-ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS display_name TEXT;
-ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'admin';
-ALTER TABLE public.admin_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
+ALTER TABLE public.admin_users
+ADD COLUMN IF NOT EXISTS email TEXT;
+
+ALTER TABLE public.admin_users
+ADD COLUMN IF NOT EXISTS display_name TEXT;
+
+ALTER TABLE public.admin_users
+ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'admin';
+
+ALTER TABLE public.admin_users
+ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
 
 ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.admin_users
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT ON TABLE public.admin_users TO authenticated;
 
 -- Allow authenticated users to inspect only their own admin_users record
 DROP POLICY IF EXISTS "Admins can read own admin record" ON public.admin_users;
@@ -32,11 +42,7 @@ CREATE POLICY "Admins can read own admin record"
   ON public.admin_users
   FOR SELECT
   TO authenticated
-  USING (
-    auth.uid() = user_id
-    OR auth.uid() = id
-    OR lower(COALESCE(email, '')) = lower(COALESCE(auth.jwt() ->> 'email', ''))
-  );
+  USING (auth.uid() = user_id);
 
 -- 2. Reusable SECURITY DEFINER function verifying active, non-anonymous admin access
 CREATE OR REPLACE FUNCTION public.is_admin()
@@ -49,18 +55,12 @@ AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.admin_users au
-    WHERE COALESCE(au.is_active, true) = true
-      AND (
-        au.user_id = auth.uid()
-        OR au.id = auth.uid()
-        OR (
-          COALESCE(au.email, '') <> ''
-          AND lower(au.email) = lower(COALESCE(auth.jwt() ->> 'email', ''))
-        )
-      )
+    WHERE au.user_id = auth.uid()
+      AND au.is_active = true
   );
 $$;
 
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
 -- 3. Community Resources Table (live public directory + admin draft/archive states)
@@ -252,7 +252,10 @@ CREATE POLICY "Admins can insert activity logs"
   ON public.admin_activity_logs
   FOR INSERT
   TO authenticated
-  WITH CHECK (public.is_admin());
+  WITH CHECK (
+    public.is_admin()
+    AND admin_user_id = auth.uid()
+  );
 
 -- 7. Allow authorized admins to update status and delete inappropriate community_feedbacks
 DROP POLICY IF EXISTS "Admins can update community feedback status" ON public.community_feedbacks;

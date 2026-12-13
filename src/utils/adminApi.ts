@@ -378,7 +378,7 @@ export async function recordActivityLog(params: {
         entity_id: params.entityId || null,
         entity_title: params.entityTitle || null,
         details: params.details || null,
-        admin_user_id: params.adminUserId || null,
+        ...(params.adminUserId ? { admin_user_id: params.adminUserId } : {}),
         admin_email: params.adminEmail || null
       }
     ])

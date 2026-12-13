@@ -44,11 +44,12 @@ export async function checkAdminAccess(): Promise<AdminAuthResult> {
     };
   }
 
-  // Query public.admin_users protected by Row Level Security for this authenticated account
+  // Query public.admin_users protected by Row Level Security for this authenticated user_id
   const { data, error } = await supabase
     .from('admin_users')
-    .select('*')
-    .limit(10);
+    .select('user_id, email, display_name, role, is_active, created_at')
+    .eq('user_id', user.id)
+    .maybeSingle();
 
   // Surface database permission or configuration errors cleanly
   if (error) {
@@ -60,19 +61,10 @@ export async function checkAdminAccess(): Promise<AdminAuthResult> {
     };
   }
 
-  // Match the current authenticated user safely across id, user_id, or email columns
-  const rows = (data ?? []) as AdminUserRecord[];
-  const matched = rows.find((row) => {
-    const matchesUid = row.user_id === user.id || row.id === user.id;
-    const matchesEmail =
-      Boolean(row.email) &&
-      Boolean(user.email) &&
-      row.email!.toLowerCase() === user.email!.toLowerCase();
-    return (matchesUid || matchesEmail) && row.is_active !== false;
-  });
+  const matched = data as AdminUserRecord | null;
 
-  // Deny access when no active matching admin record exists
-  if (!matched) {
+  // Deny access unless an active matching user_id admin record exists
+  if (!matched || matched.user_id !== user.id || matched.is_active !== true) {
     return {
       isAdmin: false,
       user,

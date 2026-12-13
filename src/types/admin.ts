@@ -14,10 +14,8 @@ export type AdminTabKey =
 
 // Database row representing an authorized administrator in public.admin_users
 export interface AdminUserRecord {
-  // Primary record UUID
-  id: string;
-  // Linked Supabase auth.users UUID
-  user_id?: string | null;
+  // Linked Supabase auth.users UUID (primary key)
+  user_id: string;
   // Administrator email address
   email?: string | null;
   // Optional friendly display name
