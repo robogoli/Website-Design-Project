@@ -6,6 +6,8 @@ import { UserFeedback } from '../types';
 import { INITIAL_COMMUNITY_FEEDBACKS } from '../data/mockData';
 // Import the shared Supabase client for cloud storage and live subscription updates
 import { supabase } from '../utils/supabase';
+// Import the shared visitor session helper so feedback likes reuse the same anonymous ID
+import { getVisitorSession } from '../utils/getVisitorSession';
 
 // TypeScript interface defining the payload structure for real-time community note toast alerts
 export interface NewNoteNotification {
@@ -96,46 +98,22 @@ export function useFeedback() {
   // State storing the most recent incoming community note for displaying a real-time toast banner
   const [recentNotification, setRecentNotification] = useState<NewNoteNotification | null>(null);
 
-  // Authenticate visitor with a persistent anonymous session so likes are uniquely recorded per browser
-  const ensureAnonymousSession = async () => {
-    // Check if an existing Supabase authentication session is already active in local storage
-    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-
-    // Throw error if session retrieval failed unexpectedly
-    if (sessionError) throw sessionError;
-
-    // Return the active user object if already authenticated
-    if (sessionData.session?.user) {
-      return sessionData.session.user;
-    }
-
-    // Sign in anonymously to create a secure, distinct user ID without asking for personal credentials
-    const { data, error } = await supabase.auth.signInAnonymously();
-
-    // Handle authentication failures gracefully
-    if (error) throw error;
-    if (!data.user) throw new Error('Could not create anonymous session.');
-
-    // Return the authenticated anonymous user object
-    return data.user;
-  };
-
   // Primary effect fetching community feedback from Supabase and subscribing to live database changes
   useEffect(() => {
     // Flag preventing state updates if component unmounts while request is in-flight
     let active = true;
 
-    // Asynchronous loader initializing the session, user likes, and feedback records
+    // Asynchronous loader initializing the shared visitor session, user likes, and feedback records
     async function initialize() {
       try {
-        // Ensure the current visitor has an authenticated anonymous user ID
-        const user = await ensureAnonymousSession();
+        // Reuse or establish the single shared anonymous visitor ID across the application
+        const { visitorId } = await getVisitorSession();
 
-        // Query the database for likes previously submitted by this specific user
+        // Query the database for likes previously submitted by this specific visitor
         const { data: likes, error: likesError } = await supabase
           .from('community_feedback_likes')
           .select('feedback_id')
-          .eq('user_id', user.id);
+          .eq('user_id', visitorId);
 
         // Check for query errors when fetching user likes
         if (likesError) throw likesError;
@@ -305,8 +283,8 @@ export function useFeedback() {
   // Securely toggle like status using a stored PostgreSQL RPC database function
   const toggleLike = async (id: string) => {
     try {
-      // Ensure visitor has an anonymous authentication session
-      await ensureAnonymousSession();
+      // Ensure visitor has the shared anonymous authentication session before calling RPC
+      await getVisitorSession();
 
       // Invoke server-side RPC function that handles atomic like/unlike transactions
       const { data, error } = await supabase.rpc(
