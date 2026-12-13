@@ -636,7 +636,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
     }
   };
 
-  // Handle pointer dragging on the top-left corner grip to resize width and height freely
+  // Handle dragging the top-left arrow to resize freely, or clicking/tapping it to toggle larger view
   const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     const dialogEl = dialogRef.current;
@@ -647,8 +647,13 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
     const startY = e.clientY;
     const startWidth = rect.width;
     const startHeight = rect.height;
+    let didDrag = false;
 
     const onPointerMove = (moveEvent: PointerEvent) => {
+      if (!didDrag && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) {
+        return;
+      }
+      didDrag = true;
       const maxWidth = Math.max(320, window.innerWidth - 24);
       const maxHeight = Math.max(360, window.innerHeight - 24);
       const nextWidth = Math.min(maxWidth, Math.max(320, Math.round(startWidth + (startX - moveEvent.clientX))));
@@ -658,13 +663,22 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
       setShowMaximizePrompt(false);
     };
 
-    const onPointerUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', cleanup);
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      if (!didDrag) {
+        handleSelectSizePreset(sizeMode === 'compact' ? 'large' : 'compact');
+      }
     };
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', cleanup);
   };
 
   // Process a visitor message, handle pagination or follow-up context, and append the directory reply
@@ -935,24 +949,35 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
               : 'bottom-4 right-4 sm:bottom-6 sm:right-6 w-[calc(100vw-2rem)] sm:w-[420px] h-[560px] max-h-[85vh]'
           }`}
         >
-          {/* Corner drag handle allowing the user to resize width and height freely to their liking */}
-          {sizeMode !== 'maximized' && (
-            <button
-              type="button"
-              onPointerDown={handleResizePointerDown}
-              title="Drag to resize chat window"
-              aria-label="Drag corner to resize chat window"
-              className="absolute top-1 left-1 z-20 w-5 h-5 rounded-tl-xl flex items-center justify-center text-amber-200/80 hover:text-white hover:bg-amber-700/70 cursor-nwse-resize touch-none transition-colors"
-            >
-              <svg viewBox="0 0 12 12" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <path d="M2 8L8 2M2 4.5L4.5 2" strokeLinecap="round" />
-              </svg>
-            </button>
-          )}
+          {/* Dialog header showing adjustable resize arrow, guide branding, size controls, and close button */}
+          <header className="bg-amber-800 text-white px-3 py-3 flex items-center justify-between gap-2 shrink-0 shadow-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              {/* Prominent top-left diagonal arrow handle for dragging to any size or clicking to expand */}
+              {sizeMode !== 'maximized' && (
+                <button
+                  type="button"
+                  onPointerDown={handleResizePointerDown}
+                  title="Drag arrow to resize freely, or click to toggle larger size"
+                  aria-label="Drag arrow to resize chat window or click to toggle larger size"
+                  className="w-9 h-9 rounded-xl bg-amber-100 hover:bg-white active:scale-95 text-amber-950 border-2 border-amber-300 shadow-sm flex items-center justify-center cursor-nwse-resize touch-none shrink-0 transition-all"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="w-5 h-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 5l14 14" />
+                    <path d="M12 5H5v7" />
+                    <path d="M12 19h7v-7" />
+                  </svg>
+                </button>
+              )}
 
-          {/* Dialog header showing guide branding, active directory count, size controls, and close button */}
-          <header className="bg-amber-800 text-white px-4 py-3.5 pl-6 flex items-center justify-between gap-2 shrink-0 shadow-xs">
-            <div className="flex items-center gap-2.5 min-w-0">
               <div className="p-1.5 bg-amber-700/80 rounded-lg shrink-0">
                 <MessageCircle className="w-5 h-5 text-amber-100" />
               </div>
@@ -1038,7 +1063,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
               <div className="min-w-0">
                 <span className="font-semibold">Want more room to read answers?</span>{' '}
                 <span className="text-amber-900/80 hidden sm:inline">
-                  Maximize or drag the top-left corner to resize to your liking.
+                  Maximize or drag the top-left arrow to resize to your liking.
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1073,10 +1098,10 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
             <div className="bg-stone-100 border-b border-stone-200 px-3 py-1 flex items-center justify-between gap-2 text-[10.5px] text-stone-600 shrink-0">
               <span>
                 {sizeMode === 'custom'
-                  ? 'Custom size · Drag top-left corner anytime to adjust'
+                  ? 'Custom size · Drag top-left arrow anytime to adjust'
                   : sizeMode === 'maximized'
                   ? 'Full-screen view'
-                  : 'Expanded view · Drag top-left corner to adjust'}
+                  : 'Expanded view · Drag top-left arrow to adjust'}
               </span>
               <button
                 type="button"
