@@ -320,8 +320,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
 
     let action = isNew ? 'Event Created' : 'Event Updated';
-    if (!isNew && previous && previous.published !== saved.published) {
-      action = saved.published ? 'Event Published' : 'Event Unpublished';
+    if (!isNew && previous) {
+      if (previous.isVerified !== saved.isVerified) {
+        action = saved.isVerified ? 'Event Verified' : 'Event Unverified';
+      } else if (previous.published !== saved.published) {
+        action = saved.published ? 'Event Published' : 'Event Unpublished';
+      }
     }
 
     void logAction({

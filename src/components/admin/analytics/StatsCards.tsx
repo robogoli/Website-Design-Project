@@ -29,6 +29,8 @@ export const StatsCards: React.FC<StatsCardsProps> = ({
   const unverifiedCount = activeResources.length - verifiedCount;
 
   const publishedEvents = events.filter((e) => e.published).length;
+  const verifiedEvents = events.filter((e) => Boolean(e.isVerified)).length;
+  const unverifiedEvents = events.length - verifiedEvents;
 
   const resolvedFeedback = feedbacks.filter(
     (f) => f.status === 'Verified & Applied'
@@ -55,7 +57,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({
     {
       label: 'Total Events',
       value: events.length,
-      note: `${publishedEvents} published`
+      note: `${publishedEvents} published · ${verifiedEvents} verified · ${unverifiedEvents} unverified`
     },
     {
       label: 'Feedback Submissions',

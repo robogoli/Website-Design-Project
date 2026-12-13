@@ -11,6 +11,7 @@ import {
   PhoneCall,
   ExternalLink,
   ShieldCheck,
+  ShieldAlert,
   ThumbsUp,
   ThumbsDown,
   Info,
@@ -157,10 +158,17 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             <span className="resource-cost-badge">
               {resource.cost}
             </span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-              {resource.verificationDate || 'Verified Listing'}
-            </span>
+            {resource.isVerified !== false ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                {resource.verificationDate || 'Verified Listing'}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
+                Unverified · Pending Review
+              </span>
+            )}
           </div>
 
           <h3 id="active-resource-title" className="text-xl font-bold font-serif text-stone-900 mt-1">

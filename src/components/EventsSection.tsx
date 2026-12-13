@@ -1,7 +1,7 @@
 // Import React, useEffect, and useState hooks for managing event loading and filters
 import React, { useEffect, useState } from 'react';
 // Import Lucide icons representing venue, calling, refreshments, childcare, dates, registration, and verification
-import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck, ExternalLink } from 'lucide-react';
+import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck, ShieldAlert, ExternalLink } from 'lucide-react';
 // Import Forsyth County district and civic category union types for typed filtering
 import { CategoryType, DistrictType } from '../types';
 import type { AdminEventRecord } from '../types/admin';
@@ -326,10 +326,17 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                     {CATEGORY_LABELS[evt.category] || evt.category}
                   </span>
 
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                    {evt.verificationDate || 'Verified Event'}
-                  </span>
+                  {evt.isVerified !== false ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                      {evt.verificationDate || 'Verified Event'}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
+                      Unverified · Pending Review
+                    </span>
+                  )}
 
                   {evt.freeRefreshments && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium">

@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, Search, Calendar, Table as TableIcon, UploadCloud, AlertTriangle, Loader2 } from 'lucide-react';
 // Import AdminEventRecord interface and Event Manager subcomponents
 import type { AdminEventRecord } from '../../../types/admin';
+import { formatVerificationStamp } from '../../../utils/adminApi';
 import { EventTable, isPastEventDate } from '../events/EventTable';
 import { EventForm } from '../events/EventForm';
 import { EventCalendar } from '../events/EventCalendar';
@@ -35,6 +36,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [timeFilter, setTimeFilter] = useState<'all' | 'upcoming' | 'past'>('all');
+  const [verificationFilter, setVerificationFilter] = useState<'all' | 'verified' | 'unverified'>('all');
   const [pubFilter, setPubFilter] = useState<'all' | 'published' | 'unpublished'>('all');
   const [viewMode, setViewMode] = useState<'table' | 'calendar'>('table');
 
@@ -46,13 +48,15 @@ export const EventsPage: React.FC<EventsPageProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Apply search, timeline, and publication filters
+  // Apply search, timeline, verification, and publication filters
   const filteredEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return events.filter((evt) => {
       const isPast = isPastEventDate(evt.date);
       if (timeFilter === 'upcoming' && isPast) return false;
       if (timeFilter === 'past' && !isPast) return false;
+      if (verificationFilter === 'verified' && !evt.isVerified) return false;
+      if (verificationFilter === 'unverified' && evt.isVerified) return false;
       if (pubFilter === 'published' && !evt.published) return false;
       if (pubFilter === 'unpublished' && evt.published) return false;
       if (!q) return true;
@@ -62,7 +66,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
         evt.location.toLowerCase().includes(q)
       );
     });
-  }, [events, searchQuery, timeFilter, pubFilter]);
+  }, [events, searchQuery, timeFilter, verificationFilter, pubFilter]);
 
   const handleCloseForm = () => {
     setIsFormOpen(false);
@@ -77,6 +81,28 @@ export const EventsPage: React.FC<EventsPageProps> = ({
       await onSaveEvent({ ...evt, published: !evt.published }, false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to update event visibility.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleVerify = async (evt: AdminEventRecord) => {
+    setBusyId(evt.id);
+    setErrorMessage('');
+    const nextVerified = !evt.isVerified;
+    try {
+      await onSaveEvent(
+        {
+          ...evt,
+          isVerified: nextVerified,
+          verificationDate: nextVerified
+            ? evt.verificationDate || formatVerificationStamp()
+            : undefined
+        },
+        false
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to update event verification.');
     } finally {
       setBusyId(null);
     }
@@ -180,6 +206,17 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           </select>
 
           <select
+            aria-label="Filter by verification status"
+            value={verificationFilter}
+            onChange={(e) => setVerificationFilter(e.target.value as 'all' | 'verified' | 'unverified')}
+            className="px-3 py-2 text-sm bg-stone-50 border border-stone-300 rounded-xl text-stone-900"
+          >
+            <option value="all">All Verification</option>
+            <option value="verified">Verified Only</option>
+            <option value="unverified">Unverified Only</option>
+          </select>
+
+          <select
             aria-label="Filter by publication status"
             value={pubFilter}
             onChange={(e) => setPubFilter(e.target.value as 'all' | 'published' | 'unpublished')}
@@ -232,6 +269,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           }}
           onRequestDelete={(evt) => setDeletingEvent(evt)}
           onTogglePublish={handleTogglePublish}
+          onToggleVerify={handleToggleVerify}
         />
       ) : (
         <EventCalendar

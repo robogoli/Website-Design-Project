@@ -1,7 +1,7 @@
 // Import React for rendering the admin events table with inline publish, edit, and delete controls
 import React from 'react';
 // Import action icons
-import { Edit2, Trash2, Globe, EyeOff, ExternalLink } from 'lucide-react';
+import { Edit2, Trash2, Globe, EyeOff, ExternalLink, ShieldCheck, ShieldOff } from 'lucide-react';
 // Import AdminEventRecord type and category label lookup
 import type { AdminEventRecord } from '../../../types/admin';
 import { CATEGORY_LABELS } from '../../../data/mockData';
@@ -15,6 +15,7 @@ interface EventTableProps {
   onEdit: (eventItem: AdminEventRecord) => void;
   onRequestDelete: (eventItem: AdminEventRecord) => void;
   onTogglePublish: (eventItem: AdminEventRecord) => void;
+  onToggleVerify: (eventItem: AdminEventRecord) => void;
 }
 
 // Parse an event display date string to check if it occurs in the past
@@ -33,7 +34,8 @@ export const EventTable: React.FC<EventTableProps> = ({
   busyId,
   onEdit,
   onRequestDelete,
-  onTogglePublish
+  onTogglePublish,
+  onToggleVerify
 }) => {
   if (isLoading) {
     return (
@@ -65,6 +67,7 @@ export const EventTable: React.FC<EventTableProps> = ({
               <th className="px-4 py-3">Event</th>
               <th className="px-4 py-3">Date &amp; Time</th>
               <th className="px-4 py-3">Organizer &amp; Category</th>
+              <th className="px-4 py-3">Verification</th>
               <th className="px-4 py-3">Visibility</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
@@ -112,6 +115,15 @@ export const EventTable: React.FC<EventTableProps> = ({
                   </td>
 
                   <td className={`px-4 ${padY} whitespace-nowrap`}>
+                    <p className={`text-xs font-semibold ${evt.isVerified ? 'text-emerald-700' : 'text-amber-800'}`}>
+                      {evt.isVerified ? 'Verified' : 'Unverified'}
+                    </p>
+                    <p className="text-xs font-mono tabular-nums text-stone-500">
+                      {evt.verificationDate || 'Pending review'}
+                    </p>
+                  </td>
+
+                  <td className={`px-4 ${padY} whitespace-nowrap`}>
                     {evt.published ? (
                       <span className="text-xs font-semibold text-emerald-700">Published</span>
                     ) : (
@@ -121,6 +133,21 @@ export const EventTable: React.FC<EventTableProps> = ({
 
                   <td className={`px-4 ${padY} text-right whitespace-nowrap`}>
                     <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onToggleVerify(evt)}
+                        title={evt.isVerified ? 'Mark event unverified' : 'Mark event verified'}
+                        aria-label={evt.isVerified ? `Unverify ${evt.title}` : `Verify ${evt.title}`}
+                        className="p-2 rounded-lg text-stone-600 hover:text-stone-950 hover:bg-stone-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        {evt.isVerified ? (
+                          <ShieldOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                        )}
+                      </button>
+
                       <button
                         type="button"
                         disabled={isBusy}

@@ -54,6 +54,8 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
   const publishedResources = resources.filter((r) => r.published && !r.archived).length;
 
   const publishedEvents = events.filter((e) => e.published).length;
+  const verifiedEvents = events.filter((e) => Boolean(e.isVerified)).length;
+  const unverifiedEvents = events.length - verifiedEvents;
   const upcomingEvents = events.filter((e) => isUpcomingEventDate(e.date)).length;
   const pendingFeedback = feedbacks.filter((f) => f.status !== 'Verified & Applied').length;
 
@@ -72,7 +74,7 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
     {
       label: 'Published Events',
       value: publishedEvents,
-      detail: `${upcomingEvents} upcoming`
+      detail: `${upcomingEvents} upcoming · ${verifiedEvents} verified`
     },
     {
       label: 'Website Views',
@@ -165,6 +167,12 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({
               <dt className="text-stone-600">Unverified Resources</dt>
               <dd className="font-mono font-semibold tabular-nums text-stone-900">
                 {unverifiedResources.toLocaleString()}
+              </dd>
+            </div>
+            <div className="py-2.5 flex items-center justify-between">
+              <dt className="text-stone-600">Unverified Events</dt>
+              <dd className="font-mono font-semibold tabular-nums text-stone-900">
+                {unverifiedEvents.toLocaleString()}
               </dd>
             </div>
             <div className="py-2.5 flex items-center justify-between">

@@ -1,7 +1,7 @@
 // Import memo for rendering optimization of individual directory listing cards
 import { memo } from 'react';
 // Import vector icons from Lucide for phone, address pin, operating hours, verified badges, and starring
-import { Phone, MapPin, Clock, CheckCircle2, PhoneCall, ShieldCheck, Star } from 'lucide-react';
+import { Phone, MapPin, Clock, CheckCircle2, PhoneCall, ShieldCheck, ShieldAlert, Star } from 'lucide-react';
 // Import domain interface definition for directory items
 import { ResourceItem } from '../types';
 
@@ -127,11 +127,18 @@ export const ResourceCard = memo(function ResourceCard({
           </ul>
         </section>
 
-        {/* Verified municipal record badge */}
-        <div className="mt-3 flex items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50/80 px-2.5 py-1 rounded-lg border border-emerald-200 font-mono">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          <span className="font-semibold">{resource.verificationDate || 'Verified Record'}</span>
-        </div>
+        {/* Verification status badge (Verified vs. Unverified / Pending Review) */}
+        {resource.isVerified !== false ? (
+          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50/80 px-2.5 py-1 rounded-lg border border-emerald-200 font-mono">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span className="font-semibold">{resource.verificationDate || 'Verified Record'}</span>
+          </div>
+        ) : (
+          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-amber-900 bg-amber-50/80 px-2.5 py-1 rounded-lg border border-amber-200 font-mono">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span className="font-semibold">Unverified · Pending Review</span>
+          </div>
+        )}
       </div>
 
       {/* Card action footer containing 'More details' and 'Call now' buttons */}
