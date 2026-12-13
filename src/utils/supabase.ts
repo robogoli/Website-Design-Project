@@ -10,5 +10,13 @@ const SUPABASE_ANON_KEY = 'sb_publishable_Ajgx7ubOBdT9O_ZjGF_YjA_t5Dn-ggk';
 // Instantiate and export the reusable Supabase database client for real-time listeners and RPC functions
 export const supabase = createClient(
   SUPABASE_URL,
-  SUPABASE_ANON_KEY
+  SUPABASE_ANON_KEY,
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  }
 );
+
