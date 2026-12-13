@@ -31,12 +31,124 @@ import { CivicChatbot } from './components/CivicChatbot';
 // Import skeleton placeholder shown while lazy components are downloading
 import { LoadingSkeleton } from './components/LoadingSkeleton';
 
-// Code-split heavy tab views with React.lazy to minimize the initial JavaScript download bundle
+// Code-split heavy tab views and Admin Console with React.lazy to minimize initial public bundle download
 const EventsSection = lazy(() => import('./components/EventsSection').then(m => ({ default: m.EventsSection })));
 const FeedbackSection = lazy(() => import('./components/FeedbackSection').then(m => ({ default: m.FeedbackSection })));
+const AdminLogin = lazy(() => import('./components/admin/AdminLogin').then(m => ({ default: m.AdminLogin })));
+const AdminDashboard = lazy(() => import('./components/admin/AdminDashboard').then(m => ({ default: m.AdminDashboard })));
 
-// Primary application component orchestrating directory views, navigation tabs, and modal states
-export function App() {
+// Detect whether the browser URL points to the private Admin portal (/admin, #/admin, or ?admin)
+function isAdminLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    pathname === '/admin' ||
+    pathname.endsWith('/admin') ||
+    hash === '#/admin' ||
+    hash.startsWith('#/admin/') ||
+    params.has('admin')
+  );
+}
+
+// Protected Admin gate verifying Supabase Auth and public.admin_users before displaying AdminDashboard
+function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
+  const [authState, setAuthState] = useState<{
+    checking: boolean;
+    isAdmin: boolean;
+    userId: string;
+    email: string;
+    name?: string;
+    role?: string;
+    error?: string;
+  }>({
+    checking: true,
+    isAdmin: false,
+    userId: '',
+    email: ''
+  });
+
+  useEffect(() => {
+    let active = true;
+    import('./utils/isAdmin').then(({ checkAdminAccess }) =>
+      checkAdminAccess().then((result) => {
+        if (!active) return;
+        setAuthState({
+          checking: false,
+          isAdmin: result.isAdmin,
+          userId: result.user?.id ?? '',
+          email: result.user?.email ?? result.adminRecord?.email ?? '',
+          name: result.adminRecord?.display_name ?? undefined,
+          role: result.adminRecord?.role ?? 'admin',
+          error: result.error
+        });
+      })
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (authState.checking) {
+    return (
+      <div className="min-h-screen bg-stone-50 flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <div className="w-8 h-8 border-2 border-amber-900 border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-medium text-stone-600">
+            Verifying administrator session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authState.isAdmin) {
+    return (
+      <Suspense fallback={<LoadingSkeleton />}>
+        <AdminLogin
+          initialError={authState.error}
+          onReturnPublic={onReturnPublic}
+          onAuthenticated={(result) => {
+            setAuthState({
+              checking: false,
+              isAdmin: result.isAdmin,
+              userId: result.user?.id ?? '',
+              email: result.user?.email ?? result.adminRecord?.email ?? '',
+              name: result.adminRecord?.display_name ?? undefined,
+              role: result.adminRecord?.role ?? 'admin'
+            });
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  return (
+    <Suspense fallback={<LoadingSkeleton />}>
+      <AdminDashboard
+        adminUserId={authState.userId}
+        adminEmail={authState.email}
+        adminName={authState.name}
+        adminRole={authState.role}
+        onOpenPublicSite={onReturnPublic}
+        onLogout={async () => {
+          const { signOutAdmin } = await import('./utils/isAdmin');
+          await signOutAdmin();
+          setAuthState({
+            checking: false,
+            isAdmin: false,
+            userId: '',
+            email: ''
+          });
+        }}
+      />
+    </Suspense>
+  );
+}
+
+// Public directory application component orchestrating directory views, navigation tabs, and modal states
+function PublicApp() {
   // Navigation tab state tracking the active screen: 'resources', 'events', or 'feedback'
   const [currentTab, setCurrentTab] = useState<TabKey>('resources');
 
@@ -753,8 +865,9 @@ export function App() {
         </aside>
       )}
 
-      {/* Interactive directory guide assistant */}
+      {/* Interactive directory guide assistant connected to live published resources */}
       <CivicChatbot
+        resources={allResources}
         onSelectResource={(res) => setActiveResource(res)}
         onInitiateCall={handleInitiateCall}
         userName={userName}
@@ -786,6 +899,33 @@ export function App() {
       )}
     </div>
   );
+}
+
+// Root router separating the public CivicBridge directory from the protected /admin console
+export function App() {
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isAdminLocation());
+
+  useEffect(() => {
+    const syncRoute = () => setIsAdminRoute(isAdminLocation());
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  const handleReturnPublic = () => {
+    const cleanPath = window.location.pathname.replace(/\/admin\/?$/i, '/') || '/';
+    window.history.replaceState(null, '', cleanPath);
+    setIsAdminRoute(false);
+  };
+
+  if (isAdminRoute) {
+    return <AdminPortal onReturnPublic={handleReturnPublic} />;
+  }
+
+  return <PublicApp />;
 }
 
 // Export default App component for application entry point

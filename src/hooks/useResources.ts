@@ -1,9 +1,12 @@
-// Import React state and memoization hooks for efficient directory filtering
-import { useState, useMemo } from 'react';
+// Import React state, effect, and memoization hooks for efficient directory filtering and live sync
+import { useState, useMemo, useEffect } from 'react';
 // Import domain interfaces for directory listings, civic categories, and county districts
-import { CategoryType, DistrictType } from '../types';
-// Import the comprehensive 274 verified community resources data array
+import { CategoryType, DistrictType, ResourceItem } from '../types';
+// Import the comprehensive verified baseline community resources array (preserved as fallback)
 import { COMMUNITY_RESOURCES } from '../data/mockData';
+// Import shared Supabase client and published resource fetcher
+import { supabase } from '../utils/supabase';
+import { fetchPublishedResources } from '../utils/adminApi';
 // Import shared typo-tolerant, synonym-aware relevance scorer and immediate autocorrect engine
 import { scoreResourceMatch, autocorrectQuery } from '../utils/resourceSearch';
 
@@ -16,8 +19,41 @@ function parseVerificationTimestamp(verificationDate?: string): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-// Custom hook that encapsulates directory filtering, immediate autocorrect, recency sorting, resource starring, and verification logic
+// Custom hook that encapsulates live Supabase directory syncing, filtering, immediate autocorrect, recency sorting, resource starring, and verification logic
 export function useResources() {
+  // Live resource list starting with verified baseline mockData until Supabase published rows hydrate
+  const [directoryResources, setDirectoryResources] = useState<ResourceItem[]>(COMMUNITY_RESOURCES);
+
+  // Hydrate published, non-archived resources from Supabase and listen for live admin updates
+  useEffect(() => {
+    let active = true;
+
+    const loadPublished = async () => {
+      const liveRows = await fetchPublishedResources();
+      if (active && liveRows && liveRows.length > 0) {
+        setDirectoryResources(liveRows);
+      }
+    };
+
+    loadPublished();
+
+    const channel = supabase
+      .channel('public:community_resources_live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_resources' },
+        () => {
+          loadPublished();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   // Active civic category filter state ('all' displays every category)
   const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'all'>('all');
   
@@ -90,8 +126,8 @@ export function useResources() {
     // Normalize effective search query (autocorrected when active) into lowercase and trim whitespace
     const q = effectiveSearchQuery.toLowerCase().trim();
 
-    // Filter and score the master directory list against active category, district, star, and query criteria
-    const scoredMatches = COMMUNITY_RESOURCES
+    // Filter and score the active directory list against category, district, star, and query criteria
+    const scoredMatches = directoryResources
       .filter(item => {
         // Restrict to starred items when the starred-only filter is enabled
         if (showStarredOnly && !starredResources[item.id]) {
@@ -136,18 +172,18 @@ export function useResources() {
     }
 
     return scoredMatches.map(entry => entry.item);
-  }, [effectiveSearchQuery, selectedCategory, selectedDistrict, showStarredOnly, starredResources, sortByRecent]);
+  }, [directoryResources, effectiveSearchQuery, selectedCategory, selectedDistrict, showStarredOnly, starredResources, sortByRecent]);
 
   // Precomputed list of starred resources sorted by verification recency for quick access
   const starredList = useMemo(() => {
-    return COMMUNITY_RESOURCES
+    return directoryResources
       .filter(item => starredResources[item.id])
       .sort(
         (a, b) =>
           parseVerificationTimestamp(b.verificationDate) -
           parseVerificationTimestamp(a.verificationDate)
       );
-  }, [starredResources]);
+  }, [directoryResources, starredResources]);
 
   // Handler allowing a user to toggle community verification checkmark on an organization
   const toggleUserConfirmation = (id: string) => {
@@ -209,10 +245,10 @@ export function useResources() {
   return {
     // Array of resources matching the current filters
     resources: filteredResources,
-    // Unfiltered raw master directory list
-    allResources: COMMUNITY_RESOURCES,
-    // Total count of verified organizations in the directory
-    totalCount: COMMUNITY_RESOURCES.length,
+    // Unfiltered active directory list (Supabase published rows with baseline fallback)
+    allResources: directoryResources,
+    // Total count of published organizations in the directory
+    totalCount: directoryResources.length,
     // Currently active category identifier
     selectedCategory,
     // Setter function to update the active category

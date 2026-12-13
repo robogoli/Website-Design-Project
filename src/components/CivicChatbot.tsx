@@ -40,8 +40,10 @@ interface ChatMessage {
   examplePrompts?: string[];
 }
 
-// Props interface passing parent handlers and optional neighbor greeting name into CivicChatbot
+// Props interface passing parent handlers, live published resources, and optional neighbor greeting name into CivicChatbot
 interface CivicChatbotProps {
+  // Optional live published resources array synced from Supabase
+  resources?: ResourceItem[];
   // Callback opening the ResourceDetails modal for a matched listing
   onSelectResource: (resource: ResourceItem) => void;
   // Optional callback launching the safe phone dialing modal
@@ -349,12 +351,13 @@ function matchesWordBoundary(text: string, keyword: string): boolean {
 // General resource relevance scoring algorithm powered by shared typo-tolerant search utility
 function rankResources(
   query: string,
+  directory: ResourceItem[],
   categoryFilter?: string
 ): ResourceItem[] {
   const inferred = inferMatchingCategories(query);
 
   // Score every directory listing combining shared relevance scoring with explicit category boosts
-  const scored = COMMUNITY_RESOURCES.map(res => {
+  const scored = directory.map(res => {
     let score = scoreResourceMatch(res, query);
     if (categoryFilter && res.category === categoryFilter) {
       score += 35;
@@ -377,7 +380,7 @@ function rankResources(
 }
 
 // Specialized ranking algorithm prioritizing human food assistance and filtering out pet pantries
-function rankFoodResources(query: string): ResourceItem[] {
+function rankFoodResources(query: string, directory: ResourceItem[]): ResourceItem[] {
   // Array of animal, shelter, and pet-related keywords used to identify pet services
   const petTerms = [
     'pet food',
@@ -414,8 +417,8 @@ function rankFoodResources(query: string): ResourceItem[] {
   // Convert incoming user question to lowercase for case-insensitive matching
   const queryLower = query.toLowerCase();
 
-  // Filter master directory ensuring only human food resources are included
-  return COMMUNITY_RESOURCES
+  // Filter active directory ensuring only human food resources are included
+  return directory
     .filter(res => {
       // Extract category string
       const category = (res.category || '').toLowerCase();
@@ -508,6 +511,7 @@ type ChatSizeMode = 'compact' | 'large' | 'maximized' | 'custom';
 
 // Interactive local directory guide widget helping neighbors search Forsyth County resources
 export const CivicChatbot: React.FC<CivicChatbotProps> = ({
+  resources = COMMUNITY_RESOURCES,
   onSelectResource,
   onInitiateCall,
   userName = '',
@@ -832,13 +836,13 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
       if (route.keywords.some(kw => matchesWordBoundary(query, kw))) {
         // Score food queries with pet-pantry filtering, otherwise use general relevance ranking
         const ranked = route.useFoodRanker
-          ? rankFoodResources(query)
-          : rankResources(query, route.category);
+          ? rankFoodResources(query, resources)
+          : rankResources(query, resources, route.category);
 
         // Fall back to emergency-flagged services when urgent crisis routes find no direct hits
         const matches =
           route.fallbackEmergency && ranked.length === 0
-            ? COMMUNITY_RESOURCES.filter(r => r.isEmergency)
+            ? resources.filter(r => r.isEmergency)
             : ranked;
 
         // Return category-tailored response message, matched listings, and follow-up suggestions
@@ -856,12 +860,12 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
       const inferredRoute = TOPIC_ROUTES.find(r => inferredCategories.includes(r.category));
       if (inferredRoute) {
         const ranked = inferredRoute.useFoodRanker
-          ? rankFoodResources(query)
-          : rankResources(query, inferredRoute.category);
+          ? rankFoodResources(query, resources)
+          : rankResources(query, resources, inferredRoute.category);
 
         const matches =
           inferredRoute.fallbackEmergency && ranked.length === 0
-            ? COMMUNITY_RESOURCES.filter(r => r.isEmergency)
+            ? resources.filter(r => r.isEmergency)
             : ranked;
 
         return {
@@ -873,7 +877,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
     }
 
     // Run full-directory keyword scoring when no specific topic rule matched
-    const rankedGeneral = rankResources(query);
+    const rankedGeneral = rankResources(query, resources);
 
     // Return ranked matches if one or more directory entries scored high enough
     if (rankedGeneral.length > 0) {
@@ -989,7 +993,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
 
                 <span className="text-[11px] text-amber-200/90 flex items-center gap-1 font-mono truncate">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
-                  Active · {COMMUNITY_RESOURCES.length} Local Places
+                  Active · {resources.length} Local Places
                 </span>
               </div>
             </div>

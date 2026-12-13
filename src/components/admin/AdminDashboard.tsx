@@ -1,0 +1,490 @@
+// Import React hooks for state management, Supabase loading, and Realtime sync
+import React, { useCallback, useEffect, useState } from 'react';
+// Import Supabase client and admin API helpers
+import { supabase } from '../../utils/supabase';
+import {
+  checkAdminSchemaStatus,
+  deleteAdminEvent,
+  deleteAdminNote,
+  deleteAdminResource,
+  deleteFeedbackSubmission,
+  fetchActivityLogs,
+  fetchAdminEvents,
+  fetchAdminFeedback,
+  fetchAdminNotes,
+  fetchAdminResources,
+  fetchSiteStatsSnapshot,
+  importBaselineEvents,
+  importBaselineResources,
+  recordActivityLog,
+  saveAdminNote,
+  updateFeedbackStatus,
+  upsertAdminEvent,
+  upsertAdminResource
+} from '../../utils/adminApi';
+// Import typed Admin interfaces and domain types
+import type {
+  AdminActivityLog,
+  AdminEventRecord,
+  AdminFeedbackRecord,
+  AdminNote,
+  AdminPreferences,
+  AdminResourceRecord,
+  AdminSchemaStatus,
+  AdminTabKey,
+  SiteStatsSnapshot
+} from '../../types/admin';
+import type { UserFeedback } from '../../types';
+// Import shared shell and all 8 admin section pages
+import { AdminLayout } from './AdminLayout';
+import { AdminOverview } from './pages/AdminOverview';
+import { ResourcesPage } from './pages/ResourcesPage';
+import { EventsPage } from './pages/EventsPage';
+import { NotesPage } from './pages/NotesPage';
+import { FeedbackPage } from './pages/FeedbackPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { ActivityPage } from './pages/ActivityPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+// Storage key persisting non-sensitive local dashboard UI preferences
+const ADMIN_PREFS_STORAGE_KEY = 'civicbridge_admin_preferences';
+
+// Default workspace UI preferences
+const DEFAULT_PREFS: AdminPreferences = {
+  defaultTab: 'overview',
+  compactTables: false,
+  enableAuditLogging: true
+};
+
+// Props accepted by AdminDashboard after authentication succeeds
+interface AdminDashboardProps {
+  adminUserId: string;
+  adminEmail: string;
+  adminName?: string;
+  adminRole?: string;
+  onLogout: () => Promise<void>;
+  onOpenPublicSite: () => void;
+}
+
+// Phase 10 Orchestrator connecting all 8 Admin pages, Supabase data, and Realtime subscriptions
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  adminUserId,
+  adminEmail,
+  adminName,
+  adminRole,
+  onLogout,
+  onOpenPublicSite
+}) => {
+  // Load saved local workspace preferences cleanly
+  const [preferences, setPreferences] = useState<AdminPreferences>(() => {
+    try {
+      const raw = window.localStorage.getItem(ADMIN_PREFS_STORAGE_KEY);
+      if (raw) {
+        return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return DEFAULT_PREFS;
+  });
+
+  const [activeTab, setActiveTab] = useState<AdminTabKey>(preferences.defaultTab);
+  const [quickAddTarget, setQuickAddTarget] = useState<'resource' | 'event' | 'note' | null>(null);
+
+  const [schemaStatus, setSchemaStatus] = useState<AdminSchemaStatus | null>(null);
+  const [resources, setResources] = useState<AdminResourceRecord[]>([]);
+  const [events, setEvents] = useState<AdminEventRecord[]>([]);
+  const [notes, setNotes] = useState<AdminNote[]>([]);
+  const [feedbacks, setFeedbacks] = useState<AdminFeedbackRecord[]>([]);
+  const [activityLogs, setActivityLogs] = useState<AdminActivityLog[]>([]);
+  const [siteStats, setSiteStats] = useState<SiteStatsSnapshot>({
+    uniqueViews: 0,
+    likesCount: 0
+  });
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Persist preference changes locally without storing any secrets
+  const handleUpdatePreferences = (next: AdminPreferences) => {
+    setPreferences(next);
+    try {
+      window.localStorage.setItem(ADMIN_PREFS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
+  // Helper appending audit log entries when enabled
+  const logAction = useCallback(
+    async (params: {
+      action: string;
+      entityType: AdminActivityLog['entityType'];
+      entityId?: string;
+      entityTitle?: string;
+      details?: string;
+    }) => {
+      if (!preferences.enableAuditLogging) return;
+      const inserted = await recordActivityLog({
+        ...params,
+        adminUserId,
+        adminEmail
+      });
+      if (inserted) {
+        setActivityLogs((prev) => [inserted, ...prev]);
+      }
+    },
+    [preferences.enableAuditLogging, adminUserId, adminEmail]
+  );
+
+  // Load all admin datasets from Supabase cleanly
+  const loadDashboardData = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const [schema, resData, evtData, noteData, fbData, logData, statsData] =
+        await Promise.all([
+          checkAdminSchemaStatus(),
+          fetchAdminResources().catch(() => ({ resources: [], tableMissing: true })),
+          fetchAdminEvents().catch(() => ({ events: [], tableMissing: true })),
+          fetchAdminNotes().catch(() => ({ notes: [], tableMissing: true })),
+          fetchAdminFeedback().catch(() => [] as AdminFeedbackRecord[]),
+          fetchActivityLogs().catch(() => ({ logs: [], tableMissing: true })),
+          fetchSiteStatsSnapshot().catch(() => ({ uniqueViews: 0, likesCount: 0 }))
+        ]);
+
+      setSchemaStatus(schema);
+      setResources(resData.resources);
+      setEvents(evtData.events);
+      setNotes(noteData.notes);
+      setFeedbacks(fbData);
+      setActivityLogs(logData.logs);
+      setSiteStats(statsData);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboardData();
+
+    // Subscribe to live public stats and feedback updates while working in the admin console
+    const channel = supabase
+      .channel('admin-live-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'site_stats' },
+        () => {
+          fetchSiteStatsSnapshot().then(setSiteStats).catch(() => {});
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_feedbacks' },
+        () => {
+          fetchAdminFeedback().then(setFeedbacks).catch(() => {});
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [loadDashboardData]);
+
+  // Resource save / edit / verify / publish / archive handler
+  const handleSaveResource = async (resource: AdminResourceRecord, isNew: boolean) => {
+    const previous = resources.find((r) => r.id === resource.id);
+    const saved = await upsertAdminResource(resource, adminUserId);
+    setResources((prev) =>
+      isNew
+        ? [saved, ...prev]
+        : prev.map((item) => (item.id === saved.id ? saved : item))
+    );
+
+    let action = isNew ? 'Resource Created' : 'Resource Edited';
+    if (!isNew && previous) {
+      if (previous.isVerified !== saved.isVerified) {
+        action = saved.isVerified ? 'Resource Verified' : 'Resource Unverified';
+      } else if (previous.published !== saved.published) {
+        action = saved.published ? 'Resource Published' : 'Resource Unpublished';
+      } else if (previous.archived !== saved.archived) {
+        action = saved.archived ? 'Resource Archived' : 'Resource Restored';
+      }
+    }
+
+    await logAction({
+      action,
+      entityType: 'resource',
+      entityId: saved.id,
+      entityTitle: saved.name,
+      details: `${saved.categoryLabel} · ${saved.district}`
+    });
+  };
+
+  // Resource permanent deletion handler
+  const handleDeleteResource = async (resource: AdminResourceRecord) => {
+    await deleteAdminResource(resource.id);
+    setResources((prev) => prev.filter((item) => item.id !== resource.id));
+    await logAction({
+      action: 'Resource Deleted',
+      entityType: 'resource',
+      entityId: resource.id,
+      entityTitle: resource.name
+    });
+  };
+
+  // Event save / edit / publish handler
+  const handleSaveEvent = async (eventItem: AdminEventRecord, isNew: boolean) => {
+    const previous = events.find((e) => e.id === eventItem.id);
+    const saved = await upsertAdminEvent(eventItem, adminUserId);
+    setEvents((prev) =>
+      isNew
+        ? [saved, ...prev]
+        : prev.map((item) => (item.id === saved.id ? saved : item))
+    );
+
+    let action = isNew ? 'Event Created' : 'Event Updated';
+    if (!isNew && previous && previous.published !== saved.published) {
+      action = saved.published ? 'Event Published' : 'Event Unpublished';
+    }
+
+    await logAction({
+      action,
+      entityType: 'event',
+      entityId: saved.id,
+      entityTitle: saved.title,
+      details: saved.date
+    });
+  };
+
+  // Event permanent deletion handler
+  const handleDeleteEvent = async (eventItem: AdminEventRecord) => {
+    await deleteAdminEvent(eventItem.id);
+    setEvents((prev) => prev.filter((item) => item.id !== eventItem.id));
+    await logAction({
+      action: 'Event Deleted',
+      entityType: 'event',
+      entityId: eventItem.id,
+      entityTitle: eventItem.title
+    });
+  };
+
+  // Private note create / edit / pin / complete handler
+  const handleSaveNote = async (
+    note: Omit<AdminNote, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => {
+    const saved = await saveAdminNote(note);
+    setNotes((prev) => {
+      const exists = prev.some((item) => item.id === saved.id);
+      const next = exists
+        ? prev.map((item) => (item.id === saved.id ? saved : item))
+        : [saved, ...prev];
+      return [...next].sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+    });
+
+    await logAction({
+      action: note.id ? 'Internal Note Updated' : 'Internal Note Created',
+      entityType: 'note',
+      entityId: saved.id,
+      entityTitle: saved.title
+    });
+  };
+
+  // Private note permanent deletion handler
+  const handleDeleteNote = async (note: AdminNote) => {
+    await deleteAdminNote(note.id);
+    setNotes((prev) => prev.filter((item) => item.id !== note.id));
+    await logAction({
+      action: 'Internal Note Deleted',
+      entityType: 'note',
+      entityId: note.id,
+      entityTitle: note.title
+    });
+  };
+
+  // Feedback status moderation handler
+  const handleUpdateFeedbackStatus = async (
+    item: AdminFeedbackRecord,
+    status: UserFeedback['status']
+  ) => {
+    await updateFeedbackStatus(item.id, status);
+    setFeedbacks((prev) =>
+      prev.map((fb) => (fb.id === item.id ? { ...fb, status } : fb))
+    );
+    await logAction({
+      action: 'Feedback Status Updated',
+      entityType: 'feedback',
+      entityId: item.id,
+      entityTitle: item.resourceName || item.userName,
+      details: `Marked as ${status}`
+    });
+  };
+
+  // Feedback permanent deletion handler
+  const handleDeleteFeedback = async (item: AdminFeedbackRecord) => {
+    await deleteFeedbackSubmission(item.id);
+    setFeedbacks((prev) => prev.filter((fb) => fb.id !== item.id));
+    await logAction({
+      action: 'Feedback Submission Deleted',
+      entityType: 'feedback',
+      entityId: item.id,
+      entityTitle: item.userName
+    });
+  };
+
+  // Baseline mockData migration handlers
+  const handleImportResources = async () => {
+    const count = await importBaselineResources(adminUserId);
+    await logAction({
+      action: 'Baseline Resources Imported',
+      entityType: 'system',
+      details: `${count} directory listings synced to Supabase`
+    });
+    await loadDashboardData();
+  };
+
+  const handleImportEvents = async () => {
+    const count = await importBaselineEvents(adminUserId);
+    await logAction({
+      action: 'Baseline Events Imported',
+      entityType: 'system',
+      details: `${count} community events synced to Supabase`
+    });
+    await loadDashboardData();
+  };
+
+  const handleImportAllBaseline = async () => {
+    const resCount = await importBaselineResources(adminUserId);
+    const evtCount = await importBaselineEvents(adminUserId);
+    await logAction({
+      action: 'Baseline Directory & Events Synced',
+      entityType: 'system',
+      details: `${resCount} resources and ${evtCount} events imported`
+    });
+    await loadDashboardData();
+  };
+
+  return (
+    <AdminLayout
+      activeTab={activeTab}
+      onSelectTab={(tab) => {
+        setQuickAddTarget(null);
+        setActiveTab(tab);
+      }}
+      adminEmail={adminEmail}
+      adminName={adminName}
+      onLogout={onLogout}
+      onOpenPublicSite={onOpenPublicSite}
+      schemaStatus={schemaStatus}
+    >
+      {activeTab === 'overview' && (
+        <AdminOverview
+          resources={resources}
+          events={events}
+          feedbacks={feedbacks}
+          siteStats={siteStats}
+          activityLogs={activityLogs}
+          isLoading={isLoading}
+          onNavigate={setActiveTab}
+          onQuickAddResource={() => {
+            setQuickAddTarget('resource');
+            setActiveTab('resources');
+          }}
+          onQuickAddEvent={() => {
+            setQuickAddTarget('event');
+            setActiveTab('events');
+          }}
+          onQuickAddNote={() => {
+            setQuickAddTarget('note');
+            setActiveTab('notes');
+          }}
+        />
+      )}
+
+      {activeTab === 'resources' && (
+        <ResourcesPage
+          resources={resources}
+          isLoading={isLoading}
+          tableReady={Boolean(schemaStatus?.resourcesTableReady)}
+          compactTables={preferences.compactTables}
+          openAddOnMount={quickAddTarget === 'resource'}
+          onClearMountTrigger={() => setQuickAddTarget(null)}
+          onSaveResource={handleSaveResource}
+          onDeleteResource={handleDeleteResource}
+          onImportBaselineResources={handleImportResources}
+        />
+      )}
+
+      {activeTab === 'events' && (
+        <EventsPage
+          events={events}
+          isLoading={isLoading}
+          tableReady={Boolean(schemaStatus?.eventsTableReady)}
+          compactTables={preferences.compactTables}
+          openAddOnMount={quickAddTarget === 'event'}
+          onClearMountTrigger={() => setQuickAddTarget(null)}
+          onSaveEvent={handleSaveEvent}
+          onDeleteEvent={handleDeleteEvent}
+          onImportBaselineEvents={handleImportEvents}
+        />
+      )}
+
+      {activeTab === 'notes' && (
+        <NotesPage
+          notes={notes}
+          isLoading={isLoading}
+          tableReady={Boolean(schemaStatus?.notesTableReady)}
+          openAddOnMount={quickAddTarget === 'note'}
+          onClearMountTrigger={() => setQuickAddTarget(null)}
+          onSaveNote={handleSaveNote}
+          onDeleteNote={handleDeleteNote}
+        />
+      )}
+
+      {activeTab === 'feedback' && (
+        <FeedbackPage
+          feedbacks={feedbacks}
+          isLoading={isLoading}
+          compactTables={preferences.compactTables}
+          onUpdateStatus={handleUpdateFeedbackStatus}
+          onDeleteFeedback={handleDeleteFeedback}
+        />
+      )}
+
+      {activeTab === 'analytics' && (
+        <AnalyticsPage
+          siteStats={siteStats}
+          resources={resources}
+          events={events}
+          feedbacks={feedbacks}
+          activityLogs={activityLogs}
+        />
+      )}
+
+      {activeTab === 'activity' && (
+        <ActivityPage
+          logs={activityLogs}
+          isLoading={isLoading}
+          compactTables={preferences.compactTables}
+          onRefresh={async () => {
+            const { logs } = await fetchActivityLogs();
+            setActivityLogs(logs);
+          }}
+        />
+      )}
+
+      {activeTab === 'settings' && (
+        <SettingsPage
+          adminEmail={adminEmail}
+          adminName={adminName}
+          adminRole={adminRole}
+          preferences={preferences}
+          onUpdatePreferences={handleUpdatePreferences}
+          schemaStatus={schemaStatus}
+          resourcesCount={resources.length}
+          eventsCount={events.length}
+          onImportBaselineData={handleImportAllBaseline}
+          onLogout={onLogout}
+        />
+      )}
+    </AdminLayout>
+  );
+};

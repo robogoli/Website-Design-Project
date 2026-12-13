@@ -1,0 +1,170 @@
+// Import React for rendering the admin events table with inline publish, edit, and delete controls
+import React from 'react';
+// Import action icons
+import { Edit2, Trash2, Globe, EyeOff, ExternalLink } from 'lucide-react';
+// Import AdminEventRecord type and category label lookup
+import type { AdminEventRecord } from '../../../types/admin';
+import { CATEGORY_LABELS } from '../../../data/mockData';
+
+// Props accepted by EventTable
+interface EventTableProps {
+  events: AdminEventRecord[];
+  isLoading: boolean;
+  compactTables: boolean;
+  busyId: string | null;
+  onEdit: (eventItem: AdminEventRecord) => void;
+  onRequestDelete: (eventItem: AdminEventRecord) => void;
+  onTogglePublish: (eventItem: AdminEventRecord) => void;
+}
+
+// Parse an event display date string to check if it occurs in the past
+export function isPastEventDate(dateStr: string): boolean {
+  const withoutWeekday = dateStr.replace(/^[A-Za-z]+,\s*/, '').trim();
+  const parsed = new Date(`${withoutWeekday} 23:59:59`);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed.getTime() < Date.now();
+}
+
+// Table listing Forsyth County events with publication status and inline management controls
+export const EventTable: React.FC<EventTableProps> = ({
+  events,
+  isLoading,
+  compactTables,
+  busyId,
+  onEdit,
+  onRequestDelete,
+  onTogglePublish
+}) => {
+  if (isLoading) {
+    return (
+      <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
+        {[1, 2, 3, 4].map((row) => (
+          <div key={row} className="h-12 bg-stone-100 rounded animate-pulse" />
+        ))}
+      </div>
+    );
+  }
+
+  if (events.length === 0) {
+    return (
+      <div className="bg-white border border-stone-200 rounded-xl p-10 text-center space-y-2">
+        <p className="text-sm font-semibold text-stone-800">No events match your filters</p>
+        <p className="text-xs text-stone-500">
+          Adjust your search or create a new Forsyth County event.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr className="border-b border-stone-200 bg-stone-50 text-xs font-semibold text-stone-600">
+              <th className="px-4 py-3">Event</th>
+              <th className="px-4 py-3">Date &amp; Time</th>
+              <th className="px-4 py-3">Organizer &amp; Category</th>
+              <th className="px-4 py-3">Visibility</th>
+              <th className="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {events.map((evt) => {
+              const isBusy = busyId === evt.id;
+              const isPast = isPastEventDate(evt.date);
+              const padY = compactTables ? 'py-2' : 'py-3';
+
+              return (
+                <tr key={evt.id} className="hover:bg-stone-50/70 transition-colors">
+                  <td className={`px-4 ${padY} min-w-[220px]`}>
+                    <div className="flex items-center gap-1.5">
+                      <p className="font-semibold text-stone-900 leading-snug">{evt.title}</p>
+                      {evt.registrationLink && (
+                        <a
+                          href={evt.registrationLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open registration link"
+                          className="text-amber-900 hover:text-amber-950"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    <p className="text-xs text-stone-500 truncate max-w-xs">{evt.location}</p>
+                  </td>
+
+                  <td className={`px-4 ${padY} whitespace-nowrap`}>
+                    <p className="text-xs font-medium text-stone-900 font-mono tabular-nums">
+                      {evt.date}
+                    </p>
+                    <p className="text-xs text-stone-500 font-mono tabular-nums">
+                      {evt.time} · {isPast ? 'Past' : 'Upcoming'}
+                    </p>
+                  </td>
+
+                  <td className={`px-4 ${padY} whitespace-nowrap`}>
+                    <p className="text-xs font-medium text-stone-800">{evt.organizer}</p>
+                    <p className="text-xs text-stone-500">
+                      {CATEGORY_LABELS[evt.category] || evt.category} · {evt.district}
+                    </p>
+                  </td>
+
+                  <td className={`px-4 ${padY} whitespace-nowrap`}>
+                    {evt.published ? (
+                      <span className="text-xs font-semibold text-emerald-700">Published</span>
+                    ) : (
+                      <span className="text-xs font-semibold text-amber-800">Unpublished</span>
+                    )}
+                  </td>
+
+                  <td className={`px-4 ${padY} text-right whitespace-nowrap`}>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onTogglePublish(evt)}
+                        title={evt.published ? 'Unpublish event' : 'Publish event'}
+                        aria-label={evt.published ? `Unpublish ${evt.title}` : `Publish ${evt.title}`}
+                        className="p-2 rounded-lg text-stone-600 hover:text-stone-950 hover:bg-stone-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        {evt.published ? (
+                          <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                          <Globe className="w-4 h-4 text-amber-900" aria-hidden="true" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onEdit(evt)}
+                        title="Edit event"
+                        aria-label={`Edit ${evt.title}`}
+                        className="p-2 rounded-lg text-stone-600 hover:text-amber-900 hover:bg-amber-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Edit2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onRequestDelete(evt)}
+                        title="Delete event"
+                        aria-label={`Delete ${evt.title}`}
+                        className="p-2 rounded-lg text-stone-500 hover:text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};

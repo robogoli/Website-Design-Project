@@ -1,11 +1,15 @@
-// Import React and useState hook for managing district filter selection
-import React, { useState } from 'react';
-// Import Lucide icons representing venue, calling, refreshments, childcare, dates, and verification
-import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck } from 'lucide-react';
+// Import React, useEffect, and useState hooks for managing event loading and filters
+import React, { useEffect, useState } from 'react';
+// Import Lucide icons representing venue, calling, refreshments, childcare, dates, registration, and verification
+import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck, ExternalLink } from 'lucide-react';
 // Import Forsyth County district and civic category union types for typed filtering
 import { CategoryType, DistrictType } from '../types';
-// Import curated list of verified local Forsyth County community events and category labels
+import type { AdminEventRecord } from '../types/admin';
+// Import curated fallback list of verified local Forsyth County community events and category labels
 import { CATEGORIES, CATEGORY_LABELS, COMMUNITY_EVENTS } from '../data/mockData';
+// Import Supabase client and published events fetcher
+import { supabase } from '../utils/supabase';
+import { fetchPublishedEvents } from '../utils/adminApi';
 
 // Props interface providing a callback to launch the safe dialing modal
 interface EventsSectionProps {
@@ -69,8 +73,43 @@ function getEventRecencyBadge(dateStr: string): { label: string; style: string; 
   };
 }
 
-// Section view displaying verified Forsyth County community gatherings filterable by district and recency
+// Section view displaying published Forsyth County community gatherings filterable by district, category, and recency
 export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
+  // Live events list starting with baseline COMMUNITY_EVENTS until Supabase published events hydrate
+  const [eventsList, setEventsList] = useState<AdminEventRecord[]>(() =>
+    COMMUNITY_EVENTS.map((evt) => ({ ...evt, published: true }))
+  );
+
+  // Hydrate published events from Supabase and subscribe to live admin changes
+  useEffect(() => {
+    let active = true;
+
+    const loadEvents = async () => {
+      const liveRows = await fetchPublishedEvents();
+      if (active && liveRows && liveRows.length > 0) {
+        setEventsList(liveRows);
+      }
+    };
+
+    loadEvents();
+
+    const channel = supabase
+      .channel('public:community_events_live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'community_events' },
+        () => {
+          loadEvents();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
   // Currently selected county district filter ('all' displays every event)
   const [selectedDistrict, setSelectedDistrict] = useState<DistrictType | 'all'>('all');
   // Currently selected civic category filter ('all' displays every category)
@@ -89,7 +128,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   ];
 
   // Filter events matching district, category, and recency, sorted chronologically nearest to farthest
-  const filteredEvents = COMMUNITY_EVENTS
+  const filteredEvents = eventsList
     .filter((evt) => {
       if (selectedDistrict !== 'all' && evt.district !== selectedDistrict) {
         return false;
@@ -309,19 +348,32 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 </address>
               </div>
 
-              {/* Organizer phone action link launching the device-aware call modal */}
-              <a
-                href={`tel:${evt.contactPhone.replace(/[^\d+]/g, '')}`}
-                onClick={(e) => {
-                  // Prevent direct navigation so the user gets clipboard copy + confirmation modal
-                  e.preventDefault();
-                  onCall(evt.contactPhone, evt.title);
-                }}
-                className="btn btn-primary text-xs whitespace-nowrap self-start sm:self-center inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Call organizer</span>
-              </a>
+              {/* Organizer call and optional registration action buttons */}
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+                {evt.registrationLink && /^https?:\/\//i.test(evt.registrationLink) && (
+                  <a
+                    href={evt.registrationLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-outline text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Register</span>
+                  </a>
+                )}
+                <a
+                  href={`tel:${evt.contactPhone.replace(/[^\d+]/g, '')}`}
+                  onClick={(e) => {
+                    // Prevent direct navigation so the user gets clipboard copy + confirmation modal
+                    e.preventDefault();
+                    onCall(evt.contactPhone, evt.title);
+                  }}
+                  className="btn btn-primary text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Call organizer</span>
+                </a>
+              </div>
             </div>
           </article>
           );

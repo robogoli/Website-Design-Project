@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Redirecting — CivicBridge</title>
+    <script>
+      // Redirect GitHub Pages deep links such as /Website-Design-Project/admin cleanly to #/admin
+      (function () {
+        var l = window.location;
+        var basePath = '/Website-Design-Project/';
+        var path = l.pathname;
+        if (path.indexOf(basePath) === 0) {
+          var subPath = path.slice(basePath.length).replace(/^\/+|\/+$/g, '');
+          if (subPath === 'admin') {
+            l.replace(l.origin + basePath + '#/admin' + l.search);
+            return;
+          }
+        }
+        if (/\/admin\/?$/i.test(path)) {
+          l.replace(l.origin + basePath + '#/admin' + l.search);
+          return;
+        }
+        l.replace(l.origin + basePath);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
