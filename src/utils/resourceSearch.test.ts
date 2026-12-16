@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { COMMUNITY_EVENTS, COMMUNITY_RESOURCES } from '../data/mockData';
+import { CATEGORIES, COMMUNITY_EVENTS, COMMUNITY_RESOURCES } from '../data/mockData';
 import type { CommunityEvent, ResourceItem } from '../types';
 import {
   autocorrectQuery,
+  getSearchSuggestions,
   scoreEventMatch,
   scoreResourceMatch,
   singularizeWord
@@ -278,6 +279,89 @@ const tests: Array<{ name: string; run: () => void }> = [
       const typoDental = searchResources('dentl clinic');
       assert.ok(typoDental.some((r) => r.item.id === 'health-6'));
       assert.ok(!typoDental.some((r) => r.item.id === 'school-13'), 'Must not return North Forsyth High School for dental clinic');
+    }
+  },
+  {
+    name: '7. Progressive typing consistency (re -> res -> rest -> resta -> restaurant) without hyphen/prefix noise',
+    run: () => {
+      // "re" must NOT falsely split hyphenated "re-employment" / "re-housing"
+      const reResults = searchResources('re');
+      assert.ok(
+        !reResults.some((r) => r.item.id === 'job-1' || r.item.id === 'house-9'),
+        'Short query "re" must not match hyphenated words like re-employment or re-housing'
+      );
+
+      // "res" includes rescue/restaurant matches but not arbitrary middle-of-word substrings
+      const resResults = searchResources('res');
+      const totalRestaurants = COMMUNITY_RESOURCES.filter((r) => r.category === 'dining').length;
+      const resDiningCount = resResults.filter((r) => r.item.category === 'dining').length;
+      assert.equal(resDiningCount, totalRestaurants, 'All Local Restaurants should match "res" prefix consistently');
+
+      // "rest" must return restaurants cleanly and exclude domestic-violence "restraining" or animal shelter "restraint"
+      const restResults = searchResources('rest');
+      const restIds = restResults.map((r) => r.item.id);
+      assert.ok(restIds.includes('dining-3'), 'Expected Giorgio’s Family Restaurant & Pizzeria for "rest"');
+      assert.equal(
+        restResults.filter((r) => r.item.category === 'dining').length,
+        totalRestaurants,
+        'Expected all Local Restaurants to stay present on "rest"'
+      );
+      assert.ok(!restIds.includes('fam-1'), 'Must not match "restraining orders" for "rest"');
+      assert.ok(!restIds.includes('pet-3'), 'Must not match "animal restraint" for "rest"');
+
+      // "resta" and "restaurant" preserve consistent ordering of all Local Restaurants
+      const restaIds = searchResources('resta').map((r) => r.item.id);
+      const restaurantIds = searchResources('restaurant').map((r) => r.item.id);
+      assert.deepEqual(restaIds, restaurantIds, 'Expected identical ranked restaurants for "resta" and "restaurant"');
+      assert.equal(restaurantIds[0], 'dining-3', 'Expected listing with "Restaurant" in title (#1)');
+    }
+  },
+  {
+    name: '8. Ranked autocomplete suggestions prioritize relevant categories & title matches first',
+    run: () => {
+      const restSuggestions = getSearchSuggestions('rest', COMMUNITY_RESOURCES, CATEGORIES, 8);
+      assert.ok(restSuggestions.length > 0, 'Expected autocomplete suggestions for "rest"');
+      assert.ok(
+        restSuggestions.some((s) => s.kind === 'category' && s.category === 'dining'),
+        'Expected Local Restaurants category suggestion for "rest"'
+      );
+      const resourceSugs = restSuggestions.filter((s) => s.kind === 'resource');
+      assert.ok(
+        resourceSugs.length > 0 &&
+          resourceSugs.every(
+            (s) => s.categoryLabel === 'Local Restaurants' && Boolean(s.resourceId?.startsWith('dining-'))
+          ),
+        'Expected resource suggestions for "rest" to be actual restaurants'
+      );
+
+      const autoSuggestions = getSearchSuggestions('auto repair', COMMUNITY_RESOURCES, CATEGORIES, 8);
+      assert.ok(
+        autoSuggestions.some((s) => s.kind === 'resource' && s.resourceId === 'repair-1'),
+        'Expected Cumming Community Auto & Brake Repair in "auto repair" suggestions'
+      );
+      assert.ok(
+        !autoSuggestions.some((s) => s.resourceId === 'repair-4'),
+        'Must not suggest Sawnee Appliance Repair for "auto repair"'
+      );
+    }
+  },
+  {
+    name: '9. Emergency 24/7 prioritizes crisis/911 services and quick-search repair chips have rich matches',
+    run: () => {
+      const emergencyResults = searchResources('Emergency 24/7');
+      assert.ok(emergencyResults.length > 0, 'Expected matches for "Emergency 24/7"');
+      assert.equal(
+        emergencyResults[0].item.category,
+        'emergency',
+        `Expected top Emergency 24/7 result to be in emergency category, got ${emergencyResults[0].item.name} (${emergencyResults[0].item.category})`
+      );
+
+      const autoRepairResults = searchResources('Auto Repair');
+      assert.ok(autoRepairResults.length >= 5, `Expected >= 5 Auto Repair matches, got ${autoRepairResults.length}`);
+      assert.ok(!autoRepairResults.some((r) => r.item.id === 'repair-4'), 'Auto Repair must exclude Appliance Repair');
+
+      const homeRepairResults = searchResources('Home Repair');
+      assert.ok(homeRepairResults.length >= 5, `Expected >= 5 Home Repair matches, got ${homeRepairResults.length}`);
     }
   }
 ];

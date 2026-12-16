@@ -12,6 +12,7 @@ import {
   filterAnalyticsEvents,
   resolveDateWindow
 } from './uxAnalyticsAggregator';
+import { buildAdminUxOverview, UX_SAMPLE_THRESHOLDS } from './uxHealthAnalyzer';
 import type { UxAnalyticsEventRow, UxDashboardFilters } from '../types/analytics';
 
 async function runTests() {
@@ -382,7 +383,281 @@ async function runTests() {
     }
   }
 
-  console.log('All 6 CivicBridge UX Analytics test suites passed!');
+  // 7. Search input vs completed search separation & result-open search attribution
+  {
+    let clock = 5_000_000;
+    const rows: UxAnalyticsEventRow[] = [];
+    const tracker = new UxAnalyticsTracker({
+      now: () => clock,
+      isDisabled: () => false,
+      transport: {
+        async insertEvents(events) {
+          rows.push(...events);
+          return { ok: true };
+        }
+      }
+    });
+
+    tracker.setVisitorContextForTest({
+      visitorId: 'vis_search_1',
+      sessionId: 'sess_search_1',
+      isReturningVisitor: false
+    });
+    tracker.startSession('/resources');
+
+    // Typing intermediate fragments must only count as search_input, NOT completed searches
+    tracker.trackSearchInput({ query: 'r', scope: 'resources' });
+    clock += 1000;
+    tracker.trackSearchInput({ query: 're', scope: 'resources' });
+    clock += 1000;
+    tracker.trackSearchInput({ query: 'res', scope: 'resources' });
+    clock += 5000;
+    tracker.trackSearchInput({ query: 'rest', scope: 'resources' });
+
+    // Opening a result while "rest" is active ensures "rest" is recorded once as a completed search + click
+    tracker.trackResourceOpen({
+      resourceId: 'dine-1',
+      title: "Giorgio's Family Restaurant & Pizzeria",
+      source: 'search',
+      searchQuery: 'rest',
+      searchResultsCount: 15,
+      resultPosition: 1
+    });
+
+    await tracker.flush();
+
+    const searchRows = rows.filter((r) => r.event_type === 'search');
+    assert.equal(searchRows.length, 1, 'Only 1 completed search recorded (not partial typing prefixes)');
+    assert.equal(searchRows[0].metadata.query, 'rest');
+    assert.equal(searchRows[0].metadata.resultsCount, 15);
+
+    const summary = aggregateUxAnalytics(rows);
+    assert.equal(summary.searchMetrics.totalSearches, 1);
+    assert.equal(summary.searchMetrics.searchClicks, 1);
+    assert.equal(summary.searchMetrics.searchCtr, 100);
+    assert.equal(summary.searchMetrics.searchInputInteractions, 2); // throttled by 4.5s cooldown
+    assert.equal(summary.totalClicks, 0, 'search_input activity must not inflate UI button clicks');
+  }
+
+  // 8. Multi-visit page active time reconstruction (fixes session vs page time mismatch)
+  {
+    let clock = 6_000_000;
+    const rows: UxAnalyticsEventRow[] = [];
+    const tracker = new UxAnalyticsTracker({
+      now: () => clock,
+      isDisabled: () => false,
+      transport: {
+        async insertEvents(events) {
+          rows.push(...events);
+          return { ok: true };
+        }
+      }
+    });
+
+    tracker.setVisitorContextForTest({
+      visitorId: 'vis_pages_1',
+      sessionId: 'sess_pages_1',
+      isReturningVisitor: false
+    });
+    tracker.startSession('/resources'); // visit_1 on /resources
+    clock += 45_000; // 45s active
+    tracker.trackClick({ label: 'Nav tab: feedback', targetType: 'nav_tab', pagePath: '/resources' });
+    tracker.trackPageChange('/feedback'); // emits page_exit visit_1 (45s) & page_view visit_2
+
+    clock += 20_000; // 20s active on /feedback
+    tracker.trackClick({ label: 'Nav tab: resources', targetType: 'nav_tab', pagePath: '/feedback' });
+    tracker.trackPageChange('/resources'); // emits page_exit visit_2 (20s) & page_view visit_3
+
+    clock += 90_000; // simulate heartbeat after 90s total on /resources (e.g. without unload page_exit yet)
+    // Manually emit click after 30s + 60s active ticks so active tracker credits full window
+    tracker.emitHeartbeatIfChanged(true);
+
+    await tracker.flush();
+
+    const summary = aggregateUxAnalytics(rows);
+    const resStat = summary.pageStats.find((p) => p.pagePath === '/resources');
+    const fbStat = summary.pageStats.find((p) => p.pagePath === '/feedback');
+    assert.ok(resStat && fbStat, 'Both visited pages present in pageStats');
+    assert.equal(resStat.views, 2);
+    assert.ok(resStat.totalActiveTimeSec >= 105, `Expected /resources total active >= 105s, got ${resStat.totalActiveTimeSec}`);
+    assert.equal(fbStat.avgActiveTimeSec, 20);
+  }
+
+  // 9. Aggregator deduplicates repeated session_start / web_vital / accessibility_audit rows
+  {
+    const base = '2026-12-12T10:00:00.000Z';
+    const dupRows: UxAnalyticsEventRow[] = [
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'session_start',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: {},
+        created_at: base
+      },
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'session_start',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: {},
+        created_at: '2026-12-12T10:00:01.000Z'
+      },
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'web_vital',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { metric: 'LCP', value: 1200 },
+        created_at: '2026-12-12T10:00:02.000Z'
+      },
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'web_vital',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { metric: 'LCP', value: 1500 },
+        created_at: '2026-12-12T10:00:05.000Z'
+      },
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'accessibility_audit',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { missingAlt: 1, unlabeledButtons: 0, unlabeledInputs: 0, headingSkips: 0, missingMainLandmark: 0 },
+        created_at: '2026-12-12T10:00:03.000Z'
+      },
+      {
+        visitor_id: 'vis_d',
+        session_id: 'sess_d',
+        event_type: 'accessibility_audit',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { missingAlt: 0, unlabeledButtons: 0, unlabeledInputs: 0, headingSkips: 0, missingMainLandmark: 0 },
+        created_at: '2026-12-12T10:00:06.000Z'
+      }
+    ];
+
+    const summary = aggregateUxAnalytics(dupRows);
+    assert.equal(summary.totalEvents, 3, 'Duplicate singleton rows deduplicated to latest per session/page');
+    const lcp = summary.performanceMetrics.webVitals.find((v) => v.metric === 'LCP');
+    assert.equal(lcp?.sampleCount, 1);
+    assert.equal(lcp?.p75, 1500);
+    assert.equal(summary.usabilityMetrics.accessibilityAuditsCount, 1);
+    assert.equal(summary.usabilityMetrics.accessibilityIssues[0].totalIssues, 0);
+  }
+
+  // 10. Simple View Health Analyzer enforces conservative sample-size thresholds
+  {
+    const smallRows: UxAnalyticsEventRow[] = [
+      {
+        visitor_id: 'vis_small',
+        session_id: 'sess_small',
+        event_type: 'session_start',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { isReturningVisitor: false },
+        created_at: '2026-12-12T10:00:00.000Z'
+      },
+      {
+        visitor_id: 'vis_small',
+        session_id: 'sess_small',
+        event_type: 'accessibility_audit',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { missingAlt: 0, unlabeledButtons: 0, unlabeledInputs: 0, headingSkips: 0, missingMainLandmark: 0 },
+        created_at: '2026-12-12T10:00:02.000Z'
+      }
+    ];
+    const smallSummary = aggregateUxAnalytics(smallRows);
+    const smallOverview = buildAdminUxOverview(smallSummary);
+    assert.equal(smallOverview.isSmallSample, true);
+    assert.equal(
+      smallOverview.overallStatus,
+      'gray',
+      '1-session clean sample must report gray ("Not enough visitor data yet") instead of false green'
+    );
+    assert.equal(smallOverview.accessibilityStatus, 'gray');
+    assert.ok(UX_SAMPLE_THRESHOLDS.MIN_SESSIONS_GENERAL >= 10);
+
+    // Concrete failure even on 1 session must still surface a warning/red status
+    const errorRows: UxAnalyticsEventRow[] = [
+      ...smallRows,
+      {
+        visitor_id: 'vis_small',
+        session_id: 'sess_small',
+        event_type: 'page_error',
+        page_path: '/resources',
+        device_type: 'desktop',
+        browser_family: 'Chrome',
+        metadata: { message: 'Uncaught crash', source: 'window.onerror' },
+        created_at: '2026-12-12T10:00:03.000Z'
+      }
+    ];
+    const errOverview = buildAdminUxOverview(aggregateUxAnalytics(errorRows));
+    assert.equal(errOverview.reliabilityStatus, 'red');
+    assert.equal(errOverview.overallStatus, 'red');
+    assert.ok(errOverview.recommendations.some((r) => r.id === 'rec-a11y-reliability'));
+  }
+
+  // 11. Concurrent browser tabs sharing sessionId produce distinct pageVisitIds without active-time collision
+  {
+    let clock = 7_000_000;
+    const rows: UxAnalyticsEventRow[] = [];
+    const makeTabTracker = () =>
+      new UxAnalyticsTracker({
+        now: () => clock,
+        isDisabled: () => false,
+        transport: {
+          async insertEvents(events) {
+            rows.push(...events);
+            return { ok: true };
+          }
+        }
+      });
+
+    const tabA = makeTabTracker();
+    const tabB = makeTabTracker();
+    tabA.setVisitorContextForTest({ visitorId: 'vis_tab', sessionId: 'sess_shared', isReturningVisitor: false });
+    tabB.setVisitorContextForTest({ visitorId: 'vis_tab', sessionId: 'sess_shared', isReturningVisitor: false });
+
+    tabA.startSession('/resources');
+    tabB.startSession('/resources');
+
+    clock += 15_000;
+    tabA.trackPageChange('/events');
+    clock += 45_000;
+    tabB.trackPageChange('/feedback');
+
+    await tabA.flush();
+    await tabB.flush();
+
+    const exitEvents = rows.filter((r) => r.event_type === 'page_exit');
+    assert.equal(exitEvents.length, 2);
+    const visitIdA = exitEvents[0].metadata.pageVisitId;
+    const visitIdB = exitEvents[1].metadata.pageVisitId;
+    assert.ok(visitIdA && visitIdB && visitIdA !== visitIdB, `Expected distinct pageVisitIds across tabs, got ${visitIdA} vs ${visitIdB}`);
+
+    const summary = aggregateUxAnalytics(rows);
+    const resStat = summary.pageStats.find((p) => p.pagePath === '/resources');
+    assert.ok(resStat, 'Expected /resources stats');
+    assert.equal(resStat.totalActiveTimeSec, 75, 'Both 15s and 60s concurrent visits must sum cleanly without overwriting');
+  }
+
+  console.log('All 11 CivicBridge UX Analytics test suites passed!');
 }
 
 runTests().catch((err) => {

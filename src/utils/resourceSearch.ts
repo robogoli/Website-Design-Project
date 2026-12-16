@@ -297,10 +297,39 @@ function normalizeSearchText(text: string): string {
     .trim();
 }
 
-// Split any string into normalized alphanumeric lowercase words for exact, stem, and fuzzy comparison
+// Extract lowercase alphanumeric word tokens while preventing short hyphenated prefixes (e.g. "re-employment")
+// from polluting exact standalone word lookups like "re"
 function extractWords(text: string): string[] {
-  const norm = normalizeSearchText(text);
-  return norm ? norm.split(' ') : [];
+  const cleaned = text.toLowerCase().replace(/['’]/g, '');
+  if (!cleaned.trim()) return [];
+
+  const tokens: string[] = [];
+  const rawSegments = cleaned.split(/[^a-z0-9-]+/).filter(Boolean);
+
+  for (const segment of rawSegments) {
+    if (!segment.includes('-')) {
+      tokens.push(segment);
+      continue;
+    }
+
+    const parts = segment.split('-').filter(Boolean);
+    if (parts.length === 0) continue;
+
+    const joined = parts.join('');
+    if (joined) {
+      tokens.push(joined);
+    }
+
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      // Preserve meaningful multi-char words or numeric tokens, but skip 1-2 char hyphen prefixes like "re-" / "e-"
+      if (part.length >= 3 || /^\d+$/.test(part) || (i > 0 && part.length >= 2)) {
+        tokens.push(part);
+      }
+    }
+  }
+
+  return tokens;
 }
 
 // Check if two individual normalized words match strictly or as singular/plural forms
@@ -334,11 +363,25 @@ function findPhraseMatch(fieldWords: string[], phraseWords: string[]): { matched
   return { matched: false, atStart: false };
 }
 
+interface FuzzyMatchOptions {
+  minPrefixLen?: number;
+  minPrefixCoverage?: number;
+  allowFuzzy?: boolean;
+}
+
 // Check if a single query token matches target words directly (including plural/singular), by prefix, or bounded typo
-export function fuzzyTokenMatches(_textLower: string, words: string[], token: string): 'exact' | 'prefix' | 'fuzzy' | null {
+export function fuzzyTokenMatches(
+  _textLower: string,
+  words: string[],
+  token: string,
+  options: FuzzyMatchOptions = {}
+): 'exact' | 'prefix' | 'fuzzy' | null {
   const cleanToken = normalizeSearchText(token);
   if (!cleanToken || words.length === 0) return null;
   const tokenStem = singularizeWord(cleanToken);
+  const minPrefixLen = options.minPrefixLen ?? 4;
+  const minPrefixCoverage = options.minPrefixCoverage ?? 0;
+  const allowFuzzy = options.allowFuzzy !== false;
 
   // 1. Word-level exact or singular/plural match (prevents substring false positives like "car" -> "care")
   for (const word of words) {
@@ -347,17 +390,20 @@ export function fuzzyTokenMatches(_textLower: string, words: string[], token: st
     }
   }
 
-  // 2. Word-prefix match for >= 4 char tokens (handles partial typing and roots like "auto" -> "automotive")
-  if (cleanToken.length >= 4) {
+  // 2. Word-prefix match with configurable minimum length & word-coverage ratio
+  if (cleanToken.length >= minPrefixLen) {
     for (const word of words) {
       if (word.startsWith(cleanToken)) {
-        return 'prefix';
+        const coverage = word.length > 0 ? cleanToken.length / word.length : 0;
+        if (cleanToken.length >= 5 || coverage >= minPrefixCoverage) {
+          return 'prefix';
+        }
       }
     }
   }
 
   // 3. Strict bounded typo tolerance: 1 edit for >= 5 chars, 2 edits ONLY for >= 10 chars with matching 2-char start
-  if (cleanToken.length >= 5) {
+  if (allowFuzzy && cleanToken.length >= 5) {
     const allowTwoEdits = cleanToken.length >= 10;
     const maxDist = allowTwoEdits ? 2 : 1;
 
@@ -425,12 +471,22 @@ export function inferMatchingCategories(query: string): CategoryType[] {
   return Array.from(matchedCategories);
 }
 
-// Determine whether a token legitimately represents the entire civic category itself
-function isBroadCategoryMatch(category: CategoryType, token: string): boolean {
+// Determine whether a token genuinely represents or cleanly prefixes the primary civic category itself
+function isBroadCategoryMatch(category: CategoryType, token: string): 'exact' | 'prefix' | null {
   const broadSet = BROAD_CATEGORY_TERMS[category];
-  if (!broadSet || broadSet.size === 0) return false;
+  if (!broadSet || broadSet.size === 0) return null;
   const stem = singularizeWord(token);
-  return broadSet.has(token) || broadSet.has(stem);
+  if (broadSet.has(token) || broadSet.has(stem)) {
+    return 'exact';
+  }
+  if (token.length >= 3) {
+    for (const term of broadSet) {
+      if (term.startsWith(token)) {
+        return 'prefix';
+      }
+    }
+  }
+  return null;
 }
 
 // Structured field bundle shared by both community resource scoring and community event scoring
@@ -524,6 +580,7 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
 
   const titleNorm = normalizeSearchText(fields.title);
   const titleWords = extractWords(fields.title);
+  const categoryLabelWords = extractWords(fields.categoryLabel || '');
   const primaryText = fields.primaryFields.join(' ');
   const secondaryText = fields.secondaryFields.join(' ');
   const metaText = fields.metaFields.join(' ');
@@ -540,10 +597,25 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
 
   // Evaluate every active query token independently against title, primary, secondary, metadata, broad category, and synonyms
   const evaluations: TokenEvaluation[] = activeTokens.map((token) => {
-    const titleHit: FieldHitKind | null = fuzzyTokenMatches(titleNorm, titleWords, token);
-    const primaryHit: FieldHitKind | null = fuzzyTokenMatches(primaryText, primaryWords, token);
-    const secondaryHit: FieldHitKind | null = fuzzyTokenMatches(secondaryText, secondaryWords, token);
-    const metaHit: FieldHitKind | null = fuzzyTokenMatches(metaText, metaWords, token);
+    // Title allows 3+ char prefixes cleanly; primary & secondary require higher coverage on short prefixes
+    // so accidental stems like "rest" -> "restraining" / "restrained" never pollute restaurant searches
+    const titleHit: FieldHitKind | null = fuzzyTokenMatches(titleNorm, titleWords, token, {
+      minPrefixLen: 3,
+      minPrefixCoverage: token.length === 3 ? 0.45 : 0.35
+    });
+    const primaryHit: FieldHitKind | null = fuzzyTokenMatches(primaryText, primaryWords, token, {
+      minPrefixLen: 4,
+      minPrefixCoverage: 0.48
+    });
+    const secondaryHit: FieldHitKind | null = fuzzyTokenMatches(secondaryText, secondaryWords, token, {
+      minPrefixLen: 5,
+      minPrefixCoverage: 0.5
+    });
+    // Paperwork/eligibility/intake metadata only accepts exact word/stem matches (never weak prefixes/typos)
+    const metaHit: FieldHitKind | null = fuzzyTokenMatches(metaText, metaWords, token, {
+      minPrefixLen: 99,
+      allowFuzzy: false
+    });
 
     let bestWeight = 0;
     let inTitle = false;
@@ -615,15 +687,21 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
       }
     }
 
-    // Broad category counts only when token genuinely names the primary category itself (e.g. "food" -> food)
-    const broadCatHit = isBroadCategoryMatch(fields.category, token);
+    // Broad category / category label counts when token genuinely names or unambiguously prefixes the category
+    const categoryLabelHit = fuzzyTokenMatches(fields.categoryLabel.toLowerCase(), categoryLabelWords, token, {
+      minPrefixLen: 3,
+      minPrefixCoverage: 0.25,
+      allowFuzzy: false
+    });
+    const broadCatKind = isBroadCategoryMatch(fields.category, token) || categoryLabelHit;
+    const broadCatHit = Boolean(broadCatKind);
     if (broadCatHit) {
-      bestWeight = Math.max(bestWeight, 75);
+      bestWeight = Math.max(bestWeight, broadCatKind === 'exact' ? 85 : 65);
     }
 
-    // Paperwork/eligibility metadata counts for direct hits in single-word lookups (e.g. "Medicaid")
-    // or as supporting hits, never qualifying an unrelated multi-word subject on its own
-    if (!matchedInCoreContent && metaHit && metaHit !== 'fuzzy') {
+    // Paperwork/eligibility metadata counts for exact direct hits in single-word lookups (e.g. "Medicaid")
+    // never qualifying weak prefixes or unrelated multi-word subjects
+    if (!matchedInCoreContent && metaHit === 'exact') {
       matchedInAnyContent = true;
       bestWeight = Math.max(bestWeight, 50);
     }
@@ -709,7 +787,7 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
     const allInTitle = evaluations.every(e => e.inTitle);
     const allInTitleOrPrimary = evaluations.every(e => e.inTitle || e.inPrimary);
     const allInTitlePrimaryOrCategory = evaluations.every(
-      e => e.inTitle || e.inPrimary || isBroadCategoryMatch(fields.category, e.token)
+      e => e.inTitle || e.inPrimary || Boolean(isBroadCategoryMatch(fields.category, e.token))
     );
 
     if (isMultiWord) {
@@ -740,6 +818,7 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
       }
     } else {
       const single = evaluations[0];
+      const broadMatchKind = isBroadCategoryMatch(fields.category, single.token);
       if (single.inTitle && single.isDirectContentHit) {
         tierBase = findPhraseMatch(titleWords, activeTokens).atStart ? 1650 : 1500;
       } else if (single.inPrimary && single.isDirectContentHit) {
@@ -748,12 +827,12 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
         tierBase = 750;
       } else if (single.matchedInCoreContent && (single.inTitle || single.inPrimary)) {
         tierBase = 550;
-      } else if (isBroadCategoryMatch(fields.category, single.token)) {
-        tierBase = 400;
+      } else if (broadMatchKind) {
+        tierBase = broadMatchKind === 'exact' ? 420 : 380;
       } else if (single.matchedInCoreContent) {
         tierBase = 300;
       } else {
-        // Metadata-only direct match (e.g. "Medicaid" in eligibility)
+        // Metadata-only exact direct match (e.g. "Medicaid" in eligibility)
         tierBase = 240;
       }
     }
@@ -764,7 +843,7 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
   const tokenQualityTieBreaker = Math.min(200, Math.round(rawTokenSum / (activeTokens.length * 2.2)));
 
   // Meaningful primary-category alignment bonus when query genuinely targets this listing's primary category
-  const hasGenuineCategoryMatch = activeTokens.some(t => isBroadCategoryMatch(fields.category, t));
+  const hasGenuineCategoryMatch = activeTokens.some(t => Boolean(isBroadCategoryMatch(fields.category, t)));
   const categoryAlignmentBonus = hasGenuineCategoryMatch ? 750 : 0;
 
   // Avoid ranking pet-food animal shelters above human food pantries when visitor did not search for pets
@@ -785,10 +864,15 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
   const allMatchedDirect = matchedEvals.every(e => e.isDirectContentHit);
   const directTieBreaker = allMatchedDirect ? 50 : 0;
 
-  const emergencyTieBreaker =
-    fields.isEmergency && /\b(crisis|988|211|911|emergency|urgent|hotline|24\/7|suicide|abuse|haven)\b/i.test(query)
-      ? 60
-      : 0;
+  const emergencyQueryMatched =
+    /\b(crisis|988|211|911|emergency|urgent|hotline|24\/7|24|suicide|abuse|haven)\b/i.test(query);
+  const emergencyTieBreaker = !emergencyQueryMatched
+    ? 0
+    : fields.category === 'emergency'
+    ? 1500
+    : fields.isEmergency && fields.category !== 'repairs'
+    ? 600
+    : 0;
 
   const verifiedTieBreaker = fields.isVerified !== false ? 15 : 0;
 
@@ -900,6 +984,104 @@ export function suggestSearchCorrections(query: string): Array<{ id: CategoryTyp
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
     .map(({ id, label }) => ({ id, label }));
+}
+
+export interface SearchSuggestionItem {
+  id: string;
+  label: string;
+  kind: 'category' | 'resource';
+  category?: CategoryType;
+  categoryLabel?: string;
+  resourceId?: string;
+  score: number;
+}
+
+// Compute relevance-ranked autocomplete suggestions for categories and directory listings
+export function getSearchSuggestions(
+  query: string,
+  resources: ResourceItem[],
+  categories: ReadonlyArray<{ id: CategoryType; label: string }> = CATEGORIES,
+  limit = 8
+): SearchSuggestionItem[] {
+  const qNorm = normalizeSearchText(query);
+  if (!qNorm) return [];
+
+  const qWords = extractWords(qNorm);
+  if (qWords.length === 0) return [];
+
+  const candidates: SearchSuggestionItem[] = [];
+  const seenLabels = new Set<string>();
+
+  // 1. Score matching category suggestions (exact/prefix category label or broad category term)
+  for (const cat of categories) {
+    if (cat.id === 'all') continue;
+    const catNorm = normalizeSearchText(cat.label);
+    const catWords = extractWords(cat.label);
+    const broadTerms = Array.from(BROAD_CATEGORY_TERMS[cat.id] ?? []);
+
+    let catScore = 0;
+    if (catNorm === qNorm) {
+      catScore = 12000;
+    } else if (catNorm.startsWith(qNorm)) {
+      catScore = 8800;
+    } else if (qWords.length === 1 && catWords.some(w => w.startsWith(qWords[0]))) {
+      catScore = 8200;
+    } else if (qWords.length === 1 && broadTerms.some(t => t.startsWith(qWords[0]))) {
+      catScore = 7600;
+    }
+
+    if (catScore > 0) {
+      const key = cat.label.toLowerCase();
+      seenLabels.add(key);
+      candidates.push({
+        id: `cat-${cat.id}`,
+        label: cat.label,
+        kind: 'category',
+        category: cat.id,
+        categoryLabel: 'Category',
+        score: catScore
+      });
+    }
+  }
+
+  // 2. Score matching resource listings using the exact unified search scorer plus strong title-prefix checks
+  for (const item of resources) {
+    const titleNorm = normalizeSearchText(item.name);
+    const titleWords = extractWords(item.name);
+    const baseScore = qNorm.length >= 2 ? scoreResourceMatch(item, qNorm) : 0;
+
+    let prefixScore = 0;
+    if (titleNorm === qNorm) {
+      prefixScore = 15000;
+    } else if (titleNorm.startsWith(qNorm)) {
+      prefixScore = 7200;
+    } else if (qWords.length === 1 && titleWords.some(w => w.startsWith(qWords[0]))) {
+      prefixScore = 5200;
+    }
+
+    const finalScore = Math.max(baseScore, prefixScore);
+    if (finalScore <= 0) continue;
+
+    const labelKey = item.name.toLowerCase();
+    if (seenLabels.has(labelKey)) continue;
+    seenLabels.add(labelKey);
+
+    candidates.push({
+      id: `res-${item.id}`,
+      label: item.name,
+      kind: 'resource',
+      resourceId: item.id,
+      categoryLabel: item.categoryLabel,
+      score: finalScore
+    });
+  }
+
+  return candidates
+    .sort((a, b) => {
+      const diff = b.score - a.score;
+      return diff !== 0 ? diff : a.label.localeCompare(b.label);
+    })
+    .slice(0, limit);
 }
 
 // Explicit misspellings intentionally excluded from the valid dictionary so they always autocorrect

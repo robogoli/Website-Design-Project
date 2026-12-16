@@ -2,7 +2,7 @@
 // Strictly avoids PII (no names, emails, phones, SSNs, keystrokes, or precise coordinates)
 // Batches telemetry cleanly, pauses active time on hidden/idle tabs, and deduplicates events.
 
-import { supabase } from './supabase';
+import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from './supabase';
 import { getVisitorSession } from './getVisitorSession';
 import type {
   UxAnalyticsEventRow,
@@ -14,15 +14,30 @@ import type {
 const OPT_OUT_STORAGE_KEY = 'civicbridge_ux_analytics_optout';
 const FIRST_SEEN_STORAGE_KEY = 'civicbridge_visitor_first_seen';
 const LAST_SESSION_STORAGE_KEY = 'civicbridge_ux_session_meta';
+const SESSION_START_SENT_KEY = 'civicbridge_ux_session_start_sent';
 const FALLBACK_VISITOR_ID_KEY = 'civicbridge_ux_anon_id';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes inactivity starts a new session
 const IDLE_THRESHOLD_MS = 60 * 1000;      // 60 seconds without interaction pauses active time
 const FLUSH_INTERVAL_MS = 5000;
+const SEARCH_SETTLE_DELAY_MS = 1500;      // Wait 1.5s pause without further typing before recording live search
 const MAX_BATCH_SIZE = 10;
 
+export type SearchCompletionTrigger =
+  | 'enter'
+  | 'suggestion'
+  | 'quick_chip'
+  | 'category_correction'
+  | 'result_open'
+  | 'blur'
+  | 'settled'
+  | 'explicit';
+
 export interface AnalyticsTransport {
-  insertEvents: (events: UxAnalyticsEventRow[]) => Promise<{ ok: boolean; tableMissing?: boolean }>;
+  insertEvents: (
+    events: UxAnalyticsEventRow[],
+    options?: { keepalive?: boolean }
+  ) => Promise<{ ok: boolean; tableMissing?: boolean }>;
 }
 
 // Scrub potential PII (emails, long phone numbers, SSNs) and bound length safely
@@ -100,12 +115,15 @@ export class ActiveTimeTracker {
   private totalActiveMs = 0;
   private currentPageActiveMs = 0;
   private currentPage: string;
+  private pageVisitSeq = 1;
+  private readonly tabInstanceId: string;
 
   constructor(initialPage = '/resources', idleThresholdMs = IDLE_THRESHOLD_MS, now = Date.now()) {
     this.currentPage = initialPage;
     this.idleThresholdMs = idleThresholdMs;
     this.lastTickAt = now;
     this.lastInteractionAt = now;
+    this.tabInstanceId = Math.random().toString(36).slice(2, 6) || 'tab';
   }
 
   private accumulateUpTo(now: number): void {
@@ -155,20 +173,35 @@ export class ActiveTimeTracker {
     }
   }
 
-  public switchPage(nextPage: string, now = Date.now()): { previousPage: string; activeSec: number } {
+  public switchPage(nextPage: string, now = Date.now()): {
+    previousPage: string;
+    previousVisitId: string;
+    nextVisitId: string;
+    activeSec: number;
+  } {
     this.accumulateUpTo(now);
     const previousPage = this.currentPage;
+    const previousVisitId = `visit_${this.tabInstanceId}_${this.pageVisitSeq}`;
     const activeSec = Math.round(this.currentPageActiveMs / 1000);
-    this.currentPage = nextPage;
-    this.currentPageActiveMs = 0;
+    if (previousPage !== nextPage) {
+      this.pageVisitSeq += 1;
+      this.currentPage = nextPage;
+      this.currentPageActiveMs = 0;
+    }
     this.lastTickAt = now;
-    return { previousPage, activeSec };
+    return {
+      previousPage,
+      previousVisitId,
+      nextVisitId: `visit_${this.tabInstanceId}_${this.pageVisitSeq}`,
+      activeSec
+    };
   }
 
   public getStats(now = Date.now()): {
     totalActiveSec: number;
     currentPageActiveSec: number;
     currentPage: string;
+    pageVisitId: string;
     isVisible: boolean;
     isIdle: boolean;
   } {
@@ -177,6 +210,7 @@ export class ActiveTimeTracker {
       totalActiveSec: Math.round(this.totalActiveMs / 1000),
       currentPageActiveSec: Math.round(this.currentPageActiveMs / 1000),
       currentPage: this.currentPage,
+      pageVisitId: `visit_${this.tabInstanceId}_${this.pageVisitSeq}`,
       isVisible: this.isVisible,
       isIdle: this.isIdle
     };
@@ -190,10 +224,31 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-// Default Supabase transport batch-inserting into public.analytics_events
+// Default Supabase transport batch-inserting into public.analytics_events (supports keepalive during unload)
 const defaultSupabaseTransport: AnalyticsTransport = {
-  async insertEvents(events: UxAnalyticsEventRow[]) {
+  async insertEvents(events: UxAnalyticsEventRow[], options?: { keepalive?: boolean }) {
     if (events.length === 0) return { ok: true };
+
+    if (options?.keepalive && typeof fetch === 'function') {
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/analytics_events`, {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            Prefer: 'return=minimal'
+          },
+          body: JSON.stringify(events)
+        });
+        if (res.ok) return { ok: true };
+        return { ok: false, tableMissing: res.status === 404 };
+      } catch {
+        return { ok: false };
+      }
+    }
+
     const { error } = await supabase.from('analytics_events').insert(events);
     if (error) {
       const code = (error as { code?: string; message?: string }).code;
@@ -222,11 +277,14 @@ export class UxAnalyticsTracker {
   private queue: UxAnalyticsEventRow[] = [];
   private recentDedupe = new Map<string, number>();
   private initialized = false;
+  private browserBootstrapped = false;
   private tableMissingDisabled = false;
   private pendingFlushPromise: Promise<number> | null = null;
   private flushTimer: number | null = null;
   private searchTimer: number | null = null;
   private heartbeatTimer: number | null = null;
+  private auditTimer: number | null = null;
+  private linkCheckTimer: number | null = null;
   private lastReportedActiveSec = 0;
 
   private visitorId: string | null = null;
@@ -238,12 +296,21 @@ export class UxAnalyticsTracker {
   private reportedVitals = new Set<string>();
   private auditedPages = new Set<string>();
   private performanceCaptured = false;
+  private currentPageViewEmitted = new Set<string>();
 
   private lastSearch: {
     query: string;
     scope: 'resources' | 'events';
     resultsCount: number;
     timestamp: number;
+  } | null = null;
+
+  private pendingSearchDraft: {
+    query: string;
+    scope: 'resources' | 'events';
+    resultsCount: number;
+    wasAutocorrected?: boolean;
+    pagePath?: string;
   } | null = null;
 
   private cleanupListeners: Array<() => void> = [];
@@ -265,8 +332,12 @@ export class UxAnalyticsTracker {
 
     this.resolveSessionMeta();
     void this.resolveVisitorId().then(() => {
+      if (!this.initialized) return;
       this.startSession(initialPage);
-      this.attachBrowserObservers(initialPage);
+      if (!this.browserBootstrapped) {
+        this.browserBootstrapped = true;
+        this.attachBrowserObservers(initialPage);
+      }
     });
 
     this.flushTimer = window.setInterval(() => {
@@ -295,7 +366,10 @@ export class UxAnalyticsTracker {
     const now = this.now();
     try {
       const firstSeen = window.localStorage.getItem(FIRST_SEEN_STORAGE_KEY);
-      const savedSessionRaw = window.sessionStorage.getItem(LAST_SESSION_STORAGE_KEY);
+      // Use localStorage (not per-tab sessionStorage) so concurrent browser tabs share the active 30-min visit session
+      const savedSessionRaw =
+        window.localStorage.getItem(LAST_SESSION_STORAGE_KEY) ??
+        window.sessionStorage.getItem(LAST_SESSION_STORAGE_KEY);
 
       if (savedSessionRaw) {
         const parsed = JSON.parse(savedSessionRaw) as {
@@ -306,6 +380,7 @@ export class UxAnalyticsTracker {
         if (parsed.sessionId && parsed.lastActivityAt && now - parsed.lastActivityAt < SESSION_TIMEOUT_MS) {
           this.sessionId = parsed.sessionId;
           this.isReturningVisitor = Boolean(parsed.isReturning);
+          this.touchSessionStorage();
           return;
         }
       }
@@ -318,14 +393,7 @@ export class UxAnalyticsTracker {
       }
 
       this.sessionId = createId('sess');
-      window.sessionStorage.setItem(
-        LAST_SESSION_STORAGE_KEY,
-        JSON.stringify({
-          sessionId: this.sessionId,
-          lastActivityAt: now,
-          isReturning: this.isReturningVisitor
-        })
-      );
+      this.touchSessionStorage();
     } catch {
       this.sessionId = createId('sess');
     }
@@ -333,17 +401,15 @@ export class UxAnalyticsTracker {
 
   private touchSessionStorage(): void {
     if (typeof window === 'undefined') return;
+    const payload = JSON.stringify({
+      sessionId: this.sessionId,
+      lastActivityAt: this.now(),
+      isReturning: this.isReturningVisitor
+    });
     try {
-      window.sessionStorage.setItem(
-        LAST_SESSION_STORAGE_KEY,
-        JSON.stringify({
-          sessionId: this.sessionId,
-          lastActivityAt: this.now(),
-          isReturning: this.isReturningVisitor
-        })
-      );
+      window.localStorage.setItem(LAST_SESSION_STORAGE_KEY, payload);
     } catch {
-      // Ignore storage errors
+      // Ignore storage write errors
     }
   }
 
@@ -353,6 +419,13 @@ export class UxAnalyticsTracker {
       const visitorSession = await getVisitorSession();
       if (visitorSession?.visitorId) {
         this.visitorId = visitorSession.visitorId;
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(FALLBACK_VISITOR_ID_KEY, visitorSession.visitorId);
+          } catch {
+            // Ignore storage write restriction
+          }
+        }
         return visitorSession.visitorId;
       }
     } catch {
@@ -449,27 +522,44 @@ export class UxAnalyticsTracker {
     if (this.sessionStarted) return;
     this.sessionStarted = true;
     this.pagesVisited = [initialPage];
+    const stats = this.activeTracker.getStats(this.now());
 
-    this.enqueue({
-      eventType: 'session_start',
-      pagePath: initialPage,
-      dedupeKey: `session_start|${this.sessionId}`,
-      cooldownMs: SESSION_TIMEOUT_MS,
-      metadata: {
-        isReturningVisitor: this.isReturningVisitor,
-        viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
-        viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720
+    // Prevent concurrent tabs sharing the same sessionId from emitting duplicate session_start rows
+    let startAlreadyRecorded = false;
+    if (typeof window !== 'undefined') {
+      try {
+        startAlreadyRecorded = window.localStorage.getItem(SESSION_START_SENT_KEY) === this.sessionId;
+        if (!startAlreadyRecorded) {
+          window.localStorage.setItem(SESSION_START_SENT_KEY, this.sessionId);
+        }
+      } catch {
+        startAlreadyRecorded = false;
       }
-    });
+    }
+
+    if (!startAlreadyRecorded) {
+      this.enqueue({
+        eventType: 'session_start',
+        pagePath: initialPage,
+        dedupeKey: `session_start|${this.sessionId}`,
+        cooldownMs: SESSION_TIMEOUT_MS,
+        metadata: {
+          isReturningVisitor: this.isReturningVisitor,
+          viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+          viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720
+        }
+      });
+    }
 
     this.enqueue({
       eventType: 'page_view',
       pagePath: initialPage,
-      dedupeKey: `page_view|${this.sessionId}|${initialPage}`,
+      dedupeKey: `page_view|${this.sessionId}|${initialPage}|${stats.pageVisitId}`,
       cooldownMs: 1200,
       metadata: {
         isInitialLanding: true,
-        isReturningVisitor: this.isReturningVisitor
+        isReturningVisitor: this.isReturningVisitor,
+        pageVisitId: stats.pageVisitId
       }
     });
   }
@@ -482,16 +572,17 @@ export class UxAnalyticsTracker {
 
     const now = this.now();
     this.activeTracker.recordInteraction(now);
-    const { previousPage, activeSec } = this.activeTracker.switchPage(nextPage, now);
+    const { previousPage, previousVisitId, nextVisitId, activeSec } = this.activeTracker.switchPage(nextPage, now);
 
     if (previousPage !== nextPage) {
       this.enqueue({
         eventType: 'page_exit',
         pagePath: previousPage,
-        dedupeKey: `page_exit|${this.sessionId}|${previousPage}|${nextPage}`,
+        dedupeKey: `page_exit|${this.sessionId}|${previousPage}|${previousVisitId}|${nextPage}`,
         cooldownMs: 600,
         metadata: {
           activeDurationSec: activeSec,
+          pageVisitId: previousVisitId,
           nextPage,
           totalActiveSessionSec: this.activeTracker.getStats(now).totalActiveSec
         }
@@ -508,11 +599,12 @@ export class UxAnalyticsTracker {
     this.enqueue({
       eventType: 'page_view',
       pagePath: nextPage,
-      dedupeKey: `page_view|${this.sessionId}|${nextPage}`,
+      dedupeKey: `page_view|${this.sessionId}|${nextPage}|${nextVisitId}`,
       cooldownMs: 1200,
       metadata: {
         previousPage: previousPage !== nextPage ? previousPage : null,
-        pagesInSession: this.pagesVisited.length
+        pagesInSession: this.pagesVisited.length,
+        pageVisitId: nextVisitId
       }
     });
 
@@ -525,10 +617,13 @@ export class UxAnalyticsTracker {
     pagePath?: string;
     resourceId?: string;
     eventId?: string;
+    extraMetadata?: Record<string, unknown>;
   }): void {
     const now = this.now();
     this.activeTracker.recordInteraction(now);
-    this.clicksInSession += 1;
+    if (params.targetType !== 'search_input') {
+      this.clicksInSession += 1;
+    }
     const pagePath = params.pagePath ?? this.activeTracker.getStats(now).currentPage;
     const safeLabel = sanitizeAnalyticsText(params.label, 64) || 'button';
 
@@ -538,14 +633,77 @@ export class UxAnalyticsTracker {
       resourceId: params.resourceId,
       eventId: params.eventId,
       dedupeKey: `click|${this.sessionId}|${pagePath}|${params.targetType}|${safeLabel}|${params.resourceId ?? params.eventId ?? ''}`,
-      cooldownMs: 300,
+      cooldownMs: params.targetType === 'search_input' ? 4500 : 300,
       metadata: {
         label: safeLabel,
-        targetType: params.targetType
+        targetType: params.targetType,
+        ...(params.extraMetadata ?? {})
       }
     });
 
     this.touchSessionStorage();
+  }
+
+  // Track raw search box typing separately from completed searches (zero raw PII / keystroke flood)
+  public trackSearchInput(params: {
+    query: string;
+    scope: 'resources' | 'events';
+    pagePath?: string;
+  }): void {
+    const clean = sanitizeAnalyticsText(params.query, 80).trim();
+    if (!clean) {
+      this.clearPendingSearch();
+      return;
+    }
+    this.trackClick({
+      label: params.scope === 'events' ? 'Events Search Input' : 'Directory Search Input',
+      targetType: 'search_input',
+      pagePath: params.pagePath ?? (params.scope === 'events' ? '/events' : '/resources'),
+      extraMetadata: {
+        scope: params.scope,
+        queryLength: clean.length
+      }
+    });
+  }
+
+  public clearPendingSearch(): void {
+    if (typeof window !== 'undefined' && this.searchTimer !== null) {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    this.pendingSearchDraft = null;
+  }
+
+  private ensureSearchRecordedBeforeClick(
+    scope: 'resources' | 'events',
+    query: string,
+    pagePath: string,
+    resultsCount?: number
+  ): void {
+    const clean = sanitizeAnalyticsText(query, 80).toLowerCase();
+    if (!clean || clean.length < 2) return;
+
+    const alreadyRecorded =
+      this.lastSearch &&
+      this.lastSearch.scope === scope &&
+      this.lastSearch.query === clean &&
+      this.now() - this.lastSearch.timestamp < 5 * 60 * 1000;
+
+    if (!alreadyRecorded) {
+      const count =
+        typeof resultsCount === 'number'
+          ? resultsCount
+          : this.pendingSearchDraft && this.pendingSearchDraft.scope === scope
+          ? this.pendingSearchDraft.resultsCount
+          : 1;
+      this.trackCompletedSearch({
+        query: clean,
+        scope,
+        resultsCount: count,
+        trigger: 'result_open',
+        pagePath
+      });
+    }
   }
 
   public trackResourceOpen(params: {
@@ -555,6 +713,7 @@ export class UxAnalyticsTracker {
     pagePath?: string;
     source?: 'directory' | 'starred' | 'search' | 'chatbot';
     searchQuery?: string;
+    searchResultsCount?: number;
     resultPosition?: number;
   }): void {
     const now = this.now();
@@ -562,8 +721,16 @@ export class UxAnalyticsTracker {
     const stats = this.activeTracker.getStats(now);
     const pagePath = params.pagePath ?? stats.currentPage;
 
-    const cleanQuery = params.searchQuery
+    const explicitQuery = params.searchQuery
       ? sanitizeAnalyticsText(params.searchQuery, 80).toLowerCase()
+      : '';
+
+    if (explicitQuery) {
+      this.ensureSearchRecordedBeforeClick('resources', explicitQuery, pagePath, params.searchResultsCount);
+    }
+
+    const cleanQuery = explicitQuery
+      ? explicitQuery
       : this.lastSearch && this.lastSearch.scope === 'resources' && now - this.lastSearch.timestamp < 5 * 60 * 1000
       ? this.lastSearch.query
       : '';
@@ -615,6 +782,7 @@ export class UxAnalyticsTracker {
     pagePath?: string;
     source?: 'events_list' | 'search' | 'call' | 'register';
     searchQuery?: string;
+    searchResultsCount?: number;
     resultPosition?: number;
   }): void {
     const now = this.now();
@@ -622,8 +790,16 @@ export class UxAnalyticsTracker {
     const stats = this.activeTracker.getStats(now);
     const pagePath = params.pagePath ?? '/events';
 
-    const cleanQuery = params.searchQuery
+    const explicitQuery = params.searchQuery
       ? sanitizeAnalyticsText(params.searchQuery, 80).toLowerCase()
+      : '';
+
+    if (explicitQuery) {
+      this.ensureSearchRecordedBeforeClick('events', explicitQuery, pagePath, params.searchResultsCount);
+    }
+
+    const cleanQuery = explicitQuery
+      ? explicitQuery
       : this.lastSearch && this.lastSearch.scope === 'events' && now - this.lastSearch.timestamp < 5 * 60 * 1000
       ? this.lastSearch.query
       : '';
@@ -668,7 +844,37 @@ export class UxAnalyticsTracker {
     }
   }
 
-  // Debounced search tracking so intermediate keystrokes don't pollute search metrics
+  // Track an explicit search action on an event result (e.g. Call / Register) without polluting event_open counts
+  public trackEventSearchAction(params: {
+    eventId: string;
+    title: string;
+    searchQuery?: string;
+    searchResultsCount?: number;
+    resultPosition?: number;
+    pagePath?: string;
+  }): void {
+    const cleanQuery = params.searchQuery
+      ? sanitizeAnalyticsText(params.searchQuery, 80).toLowerCase()
+      : '';
+    if (!cleanQuery) return;
+    const pagePath = params.pagePath ?? '/events';
+    this.ensureSearchRecordedBeforeClick('events', cleanQuery, pagePath, params.searchResultsCount);
+    this.enqueue({
+      eventType: 'search_result_click',
+      pagePath,
+      eventId: params.eventId,
+      dedupeKey: `search_click|${this.sessionId}|event|${params.eventId}|${cleanQuery}`,
+      cooldownMs: 1500,
+      metadata: {
+        query: cleanQuery,
+        targetType: 'event',
+        title: sanitizeAnalyticsText(params.title, 80),
+        position: params.resultPosition ?? 1
+      }
+    });
+  }
+
+  // Schedule settled live-search completion only after 1.5s without further typing/backspacing and >= 3 chars
   public scheduleSearchTrack(params: {
     query: string;
     scope: 'resources' | 'events';
@@ -676,28 +882,46 @@ export class UxAnalyticsTracker {
     wasAutocorrected?: boolean;
     pagePath?: string;
   }): void {
+    const clean = sanitizeAnalyticsText(params.query, 80).toLowerCase();
+    this.pendingSearchDraft = clean ? { ...params, query: clean } : null;
+
     if (typeof window === 'undefined') {
-      this.trackSearchImmediate(params);
+      if (clean.length >= 3) {
+        this.trackCompletedSearch({ ...params, trigger: 'settled' });
+      }
       return;
     }
 
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+
+    if (clean.length < 3) {
+      return;
     }
 
     this.searchTimer = window.setTimeout(() => {
       this.searchTimer = null;
-      this.trackSearchImmediate(params);
-    }, 850);
+      this.trackCompletedSearch({ ...params, trigger: 'settled' });
+    }, SEARCH_SETTLE_DELAY_MS);
   }
 
-  public trackSearchImmediate(params: {
+  // Record a completed search immediately (from Enter, Suggestion, Quick Chip, Blur, Result Open, or Settled Pause)
+  public trackCompletedSearch(params: {
     query: string;
     scope: 'resources' | 'events';
     resultsCount: number;
+    trigger: SearchCompletionTrigger;
     wasAutocorrected?: boolean;
     pagePath?: string;
   }): boolean {
+    if (typeof window !== 'undefined' && this.searchTimer !== null) {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    this.pendingSearchDraft = null;
+
     const clean = sanitizeAnalyticsText(params.query, 80).toLowerCase();
     if (!clean || clean.length < 2) {
       this.lastSearch = null;
@@ -719,14 +943,28 @@ export class UxAnalyticsTracker {
       eventType: 'search',
       pagePath,
       dedupeKey: `search|${this.sessionId}|${params.scope}|${clean}|${params.resultsCount}`,
-      cooldownMs: 6000,
+      cooldownMs: 10_000,
       metadata: {
         query: clean,
         scope: params.scope,
         resultsCount: params.resultsCount,
         isZeroResult: params.resultsCount === 0,
-        wasAutocorrected: Boolean(params.wasAutocorrected)
+        wasAutocorrected: Boolean(params.wasAutocorrected),
+        completionTrigger: params.trigger
       }
+    });
+  }
+
+  public trackSearchImmediate(params: {
+    query: string;
+    scope: 'resources' | 'events';
+    resultsCount: number;
+    wasAutocorrected?: boolean;
+    pagePath?: string;
+  }): boolean {
+    return this.trackCompletedSearch({
+      ...params,
+      trigger: 'explicit'
     });
   }
 
@@ -780,6 +1018,7 @@ export class UxAnalyticsTracker {
       metadata: {
         activeDurationSec: stats.totalActiveSec,
         currentPageActiveSec: stats.currentPageActiveSec,
+        pageVisitId: stats.pageVisitId,
         pagesVisitedCount: this.pagesVisited.length,
         isReturningVisitor: this.isReturningVisitor,
         clicksInSession: this.clicksInSession
@@ -788,19 +1027,38 @@ export class UxAnalyticsTracker {
   }
 
   public runClientAccessibilityAudit(pagePath: string): void {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
     if (this.auditedPages.has(pagePath)) return;
-    this.auditedPages.add(pagePath);
 
-    window.setTimeout(() => {
+    if (this.auditTimer !== null) {
+      window.clearTimeout(this.auditTimer);
+      this.auditTimer = null;
+    }
+
+    this.auditTimer = window.setTimeout(() => {
+      this.auditTimer = null;
+      const currentStats = this.activeTracker.getStats(this.now());
+      if (currentStats.currentPage !== pagePath || this.auditedPages.has(pagePath)) {
+        return;
+      }
+      this.auditedPages.add(pagePath);
+
       try {
-        const root = document.getElementById('main-content') ?? document.body;
+        const root = document.getElementById('root') ?? document.body;
         if (!root) return;
 
-        const images = Array.from(root.querySelectorAll('img'));
+        const isVisibleElement = (el: Element): boolean => {
+          if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+          if (el instanceof HTMLElement && (el.hidden || el.style.display === 'none' || el.style.visibility === 'hidden')) {
+            return false;
+          }
+          return true;
+        };
+
+        const images = Array.from(root.querySelectorAll('img')).filter(isVisibleElement);
         const missingAlt = images.filter((img) => !img.hasAttribute('alt')).length;
 
-        const buttons = Array.from(root.querySelectorAll('button, [role="button"]'));
+        const buttons = Array.from(root.querySelectorAll('button, [role="button"]')).filter(isVisibleElement);
         const unlabeledButtons = buttons.filter((btn) => {
           const text = (btn.textContent || '').trim();
           const ariaLabel = btn.getAttribute('aria-label')?.trim() || '';
@@ -809,7 +1067,7 @@ export class UxAnalyticsTracker {
           return !text && !ariaLabel && !ariaLabelledBy && !title;
         }).length;
 
-        const inputs = Array.from(root.querySelectorAll('input, select, textarea'));
+        const inputs = Array.from(root.querySelectorAll('input, select, textarea')).filter(isVisibleElement);
         const unlabeledInputs = inputs.filter((el) => {
           const inputEl = el as HTMLInputElement;
           if (inputEl.type === 'hidden') return false;
@@ -820,8 +1078,12 @@ export class UxAnalyticsTracker {
           return !el.closest('label');
         }).length;
 
-        const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+        const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter(isVisibleElement);
         let headingSkips = 0;
+        const hasH1 = headings.some((h) => h.tagName === 'H1');
+        if (!hasH1 && headings.length > 0) {
+          headingSkips += 1;
+        }
         let prevLevel = 1;
         for (const h of headings) {
           const level = Number(h.tagName.slice(1));
@@ -847,12 +1109,21 @@ export class UxAnalyticsTracker {
       } catch {
         // Ignore audit inspection errors safely
       }
-    }, 600);
+    }, 650);
   }
 
   public checkInternalLinks(pagePath: string): void {
-    if (typeof document === 'undefined') return;
-    window.setTimeout(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (this.linkCheckTimer !== null) {
+      window.clearTimeout(this.linkCheckTimer);
+      this.linkCheckTimer = null;
+    }
+
+    this.linkCheckTimer = window.setTimeout(() => {
+      this.linkCheckTimer = null;
+      const currentStats = this.activeTracker.getStats(this.now());
+      if (currentStats.currentPage !== pagePath) return;
+
       try {
         const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'));
         for (const anchor of anchors) {
@@ -911,7 +1182,7 @@ export class UxAnalyticsTracker {
       if (!nav) return;
 
       const loadTimeMs = nav.loadEventEnd > 0 ? Math.round(nav.loadEventEnd) : Math.round(nav.domContentLoadedEventEnd);
-      const ttfbMs = Math.round(Math.max(0, nav.responseStart - nav.requestStart));
+      const ttfbMs = nav.responseStart > 0 ? Math.round(Math.max(0, nav.responseStart - nav.requestStart)) : -1;
       const domInteractiveMs = Math.round(Math.max(0, nav.domInteractive));
 
       if (loadTimeMs > 0 || domInteractiveMs > 0) {
@@ -923,13 +1194,13 @@ export class UxAnalyticsTracker {
           cooldownMs: SESSION_TIMEOUT_MS,
           metadata: {
             loadTimeMs: Math.max(0, loadTimeMs),
-            ttfbMs,
+            ttfbMs: Math.max(0, ttfbMs),
             domInteractiveMs,
             isSlow: loadTimeMs >= 2500
           }
         });
 
-        if (ttfbMs > 0) {
+        if (ttfbMs >= 0) {
           this.reportWebVital('TTFB', ttfbMs, initialPage);
         }
       }
@@ -944,20 +1215,23 @@ export class UxAnalyticsTracker {
 
     if (typeof PerformanceObserver === 'undefined') return;
 
-    const observe = (type: string, callback: (entries: PerformanceEntry[]) => void) => {
+    const observe = (
+      init: PerformanceObserverInit & { durationThreshold?: number },
+      callback: (entries: PerformanceEntry[]) => void
+    ) => {
       try {
         const observer = new PerformanceObserver((list) => callback(list.getEntries()));
-        observer.observe({ type, buffered: true } as PerformanceObserverInit);
+        observer.observe(init);
         this.cleanupListeners.push(() => observer.disconnect());
       } catch {
         // Metric unsupported on this browser
       }
     };
 
-    // Largest Contentful Paint (deferred until settle/hide)
-    observe('largest-contentful-paint', (entries) => {
+    // Largest Contentful Paint (kept fresh until page hides/unloads)
+    observe({ type: 'largest-contentful-paint', buffered: true }, (entries) => {
       const last = entries[entries.length - 1];
-      if (last && typeof last.startTime === 'number') {
+      if (last && typeof last.startTime === 'number' && !this.reportedVitals.has('LCP')) {
         this.deferredVitals.set('LCP', {
           value: Math.round(last.startTime),
           pagePath: this.activeTracker.getStats(this.now()).currentPage
@@ -966,7 +1240,7 @@ export class UxAnalyticsTracker {
     });
 
     // First Contentful Paint
-    observe('paint', (entries) => {
+    observe({ type: 'paint', buffered: true }, (entries) => {
       for (const entry of entries) {
         if (entry.name === 'first-contentful-paint') {
           this.reportWebVital('FCP', Math.round(entry.startTime), this.activeTracker.getStats(this.now()).currentPage);
@@ -974,9 +1248,10 @@ export class UxAnalyticsTracker {
       }
     });
 
-    // Cumulative Layout Shift (accumulated cleanly)
+    // Cumulative Layout Shift (keeps accumulating through active session until visibility change / unload)
     let clsValue = 0;
-    observe('layout-shift', (entries) => {
+    observe({ type: 'layout-shift', buffered: true }, (entries) => {
+      if (this.reportedVitals.has('CLS')) return;
       for (const entry of entries as Array<PerformanceEntry & { value?: number; hadRecentInput?: boolean }>) {
         if (!entry.hadRecentInput && typeof entry.value === 'number') {
           clsValue += entry.value;
@@ -988,26 +1263,31 @@ export class UxAnalyticsTracker {
       });
     });
 
-    // Interaction to Next Paint (via event timing duration)
-    let maxInpMs = 0;
-    observe('event', (entries) => {
-      for (const entry of entries as Array<PerformanceEntry & { interactionId?: number }>) {
-        if (entry.interactionId && entry.duration > maxInpMs) {
-          maxInpMs = Math.round(entry.duration);
+    // Interaction to Next Paint (tracks max latency per interactionId across whole visit; falls back gracefully)
+    const interactionLatencies = new Map<number, number>();
+    observe(
+      { type: 'event', buffered: true, durationThreshold: 16 } as PerformanceObserverInit & { durationThreshold: number },
+      (entries) => {
+        if (this.reportedVitals.has('INP')) return;
+        for (const entry of entries as Array<PerformanceEntry & { interactionId?: number }>) {
+          if (entry.interactionId && entry.interactionId > 0 && entry.duration > 0) {
+            const prev = interactionLatencies.get(entry.interactionId) ?? 0;
+            const rounded = Math.round(entry.duration);
+            if (rounded > prev) {
+              interactionLatencies.set(entry.interactionId, rounded);
+            }
+          }
+        }
+        if (interactionLatencies.size > 0) {
+          const vals = Array.from(interactionLatencies.values()).sort((a, b) => a - b);
+          const p98Idx = Math.min(vals.length - 1, Math.max(0, Math.ceil(0.98 * vals.length) - 1));
+          this.deferredVitals.set('INP', {
+            value: vals[p98Idx],
+            pagePath: this.activeTracker.getStats(this.now()).currentPage
+          });
         }
       }
-      if (maxInpMs > 0) {
-        this.deferredVitals.set('INP', {
-          value: maxInpMs,
-          pagePath: this.activeTracker.getStats(this.now()).currentPage
-        });
-      }
-    });
-
-    const settleTimer = window.setTimeout(() => {
-      this.flushDeferredVitals();
-    }, 6000);
-    this.cleanupListeners.push(() => window.clearTimeout(settleTimer));
+    );
   }
 
   private reportWebVital(metric: 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB', value: number, pagePath: string): void {
@@ -1040,7 +1320,7 @@ export class UxAnalyticsTracker {
       if (!visible) {
         this.flushDeferredVitals();
         this.emitHeartbeatIfChanged(true);
-        void this.flush();
+        void this.flush(true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -1051,16 +1331,17 @@ export class UxAnalyticsTracker {
       this.enqueue({
         eventType: 'page_exit',
         pagePath: stats.currentPage,
-        dedupeKey: `page_exit_unload|${this.sessionId}|${stats.currentPage}|${stats.totalActiveSec}`,
+        dedupeKey: `page_exit_unload|${this.sessionId}|${stats.currentPage}|${stats.pageVisitId}|${stats.totalActiveSec}`,
         cooldownMs: 1000,
         metadata: {
           activeDurationSec: stats.currentPageActiveSec,
+          pageVisitId: stats.pageVisitId,
           totalActiveSessionSec: stats.totalActiveSec,
           isUnload: true
         }
       });
       this.emitHeartbeatIfChanged(true);
-      void this.flush();
+      void this.flush(true);
     };
     window.addEventListener('pagehide', onPageHide);
 
@@ -1102,12 +1383,22 @@ export class UxAnalyticsTracker {
     return this.activeTracker.getStats(this.now());
   }
 
-  public async flush(): Promise<number> {
-    if (this.pendingFlushPromise) {
+  public async flush(keepalive = false): Promise<number> {
+    if (this.pendingFlushPromise && !keepalive) {
       return this.pendingFlushPromise;
     }
     if (this.queue.length === 0 || this.tableMissingDisabled) {
       return 0;
+    }
+
+    if (keepalive) {
+      const batch = this.queue.splice(0, this.queue.length);
+      try {
+        const result = await this.transport.insertEvents(batch, { keepalive: true });
+        return result.ok ? batch.length : 0;
+      } catch {
+        return 0;
+      }
     }
 
     this.pendingFlushPromise = (async () => {
@@ -1140,16 +1431,21 @@ export class UxAnalyticsTracker {
       if (this.flushTimer !== null) window.clearInterval(this.flushTimer);
       if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
       if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+      if (this.auditTimer !== null) window.clearTimeout(this.auditTimer);
+      if (this.linkCheckTimer !== null) window.clearTimeout(this.linkCheckTimer);
     }
     this.flushTimer = null;
     this.heartbeatTimer = null;
     this.searchTimer = null;
+    this.auditTimer = null;
+    this.linkCheckTimer = null;
 
     for (const cleanup of this.cleanupListeners) {
       cleanup();
     }
     this.cleanupListeners = [];
     this.initialized = false;
+    this.browserBootstrapped = false;
   }
 }
 

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 // Import UserFeedback interface defining community note fields
 import { UserFeedback } from '../types';
+// Import privacy-safe UX analytics tracker
+import { uxAnalytics } from '../utils/uxAnalytics';
 
 // Props interface defining community board data, filter state, and submission/like callbacks
 interface FeedbackSectionProps {
@@ -120,6 +122,17 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
         resourceName: resourceName.trim() || undefined,
         rating,
         message: message.trim()
+      });
+
+      uxAnalytics.trackClick({
+        label: `Feedback submitted (${category})`,
+        targetType: 'feedback_submit',
+        pagePath: '/feedback',
+        extraMetadata: {
+          category,
+          rating,
+          isAnonymous
+        }
       });
 
       // Clear the message textarea and show confirmation alert for 4 seconds
@@ -414,7 +427,14 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
               <div className="inline-flex rounded-lg border border-stone-200 bg-stone-50 p-1 text-xs">
                 <button
                   type="button"
-                  onClick={() => onFilterChange('all')}
+                  onClick={() => {
+                    uxAnalytics.trackClick({
+                      label: 'Feedback filter: All',
+                      targetType: 'feedback_filter',
+                      pagePath: '/feedback'
+                    });
+                    onFilterChange('all');
+                  }}
                   className={`px-3 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                     filterType === 'all'
                       ? 'bg-amber-800 text-white shadow-xs'
@@ -425,7 +445,14 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onFilterChange('public')}
+                  onClick={() => {
+                    uxAnalytics.trackClick({
+                      label: 'Feedback filter: Signed',
+                      targetType: 'feedback_filter',
+                      pagePath: '/feedback'
+                    });
+                    onFilterChange('public');
+                  }}
                   className={`px-3 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                     filterType === 'public'
                       ? 'bg-amber-800 text-white shadow-xs'
@@ -436,7 +463,14 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onFilterChange('anonymous')}
+                  onClick={() => {
+                    uxAnalytics.trackClick({
+                      label: 'Feedback filter: Anonymous',
+                      targetType: 'feedback_filter',
+                      pagePath: '/feedback'
+                    });
+                    onFilterChange('anonymous');
+                  }}
                   className={`px-3 py-1 font-semibold rounded-md transition-colors cursor-pointer ${
                     filterType === 'anonymous'
                       ? 'bg-amber-800 text-white shadow-xs'
@@ -540,7 +574,15 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
                       <span className="text-stone-400 text-[11px]">Neighbor Voice</span>
                       <button
                         type="button"
-                        onClick={() => onToggleLike(item.id)}
+                        onClick={() => {
+                          uxAnalytics.trackClick({
+                            label: 'Feedback helpful vote',
+                            targetType: 'feedback_helpful',
+                            pagePath: '/feedback',
+                            extraMetadata: { feedbackId: item.id }
+                          });
+                          onToggleLike(item.id);
+                        }}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                           likedFeedbackIds[item.id]
                             ? 'bg-amber-100 text-amber-900 border-amber-300'

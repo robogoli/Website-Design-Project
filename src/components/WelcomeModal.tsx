@@ -2,6 +2,8 @@
 import React from 'react';
 // Import close button icon from Lucide
 import { X } from 'lucide-react';
+// Import accessibility focus-trap hook for keyboard navigation inside dialogs
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 // Props interface controlling dialog state, input value, and form handlers
 interface WelcomeModalProps {
@@ -25,6 +27,8 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
   onSave,
   onClose
 }) => {
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
+
   // Skip rendering DOM markup when the modal is closed
   if (!isOpen) return null;
 
@@ -39,6 +43,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
     >
       {/* Modal card container stopping clicks from reaching the backdrop */}
       <div
+        ref={dialogRef}
         className="modal-dialog max-w-sm space-y-4"
         onClick={(e) => e.stopPropagation()}
       >

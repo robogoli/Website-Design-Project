@@ -22,6 +22,8 @@ import {
 import { ResourceItem, UserFeedback } from '../types';
 // Import reusable focus-trap hook handling initial focus and focus restoration
 import { useFocusTrap } from '../hooks/useFocusTrap';
+// Import privacy-safe UX analytics tracker
+import { uxAnalytics } from '../utils/uxAnalytics';
 
 // Props interface specifying resource data, dialog callbacks, and community notes
 interface ResourceDetailsProps {
@@ -193,6 +195,12 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
               href={`tel:${resource.phone.replace(/[^\d+]/g, '')}`}
               onClick={(e) => {
                 e.preventDefault();
+                uxAnalytics.trackClick({
+                  label: `Modal Call: ${resource.name}`,
+                  targetType: 'resource_call',
+                  pagePath: '/resources',
+                  resourceId: resource.id
+                });
                 onCall(resource.phone, resource.name);
               }}
               className="resource-contact-link text-stone-900 font-semibold hover:text-amber-800"
@@ -219,6 +227,15 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
                 href={resource.website.trim()}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => {
+                  uxAnalytics.trackClick({
+                    label: `Official Website: ${resource.name}`,
+                    targetType: 'external_website',
+                    pagePath: '/resources',
+                    resourceId: resource.id,
+                    extraMetadata: { domain: formatDomain(resource.website!) }
+                  });
+                }}
                 className="text-amber-800 hover:text-amber-950 font-semibold inline-flex items-center gap-1 underline text-xs"
               >
                 <span>Visit Official Website</span>
@@ -279,6 +296,15 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
               href={resource.sourceUrl.trim()}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => {
+                uxAnalytics.trackClick({
+                  label: `Source Record: ${resource.name}`,
+                  targetType: 'external_source',
+                  pagePath: '/resources',
+                  resourceId: resource.id,
+                  extraMetadata: { domain: formatDomain(resource.sourceUrl!) }
+                });
+              }}
               className="text-amber-800 hover:text-amber-950 font-medium inline-flex items-center gap-1 underline text-[11px] font-mono break-all"
             >
               <span>{formatDomain(resource.sourceUrl)}</span>
@@ -298,7 +324,15 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => onSuggestUpdate && onSuggestUpdate(resource.name)}
+              onClick={() => {
+                uxAnalytics.trackClick({
+                  label: `Add note: ${resource.name}`,
+                  targetType: 'resource_suggest_update',
+                  pagePath: '/resources',
+                  resourceId: resource.id
+                });
+                onSuggestUpdate && onSuggestUpdate(resource.name);
+              }}
               className="text-xs font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
             >
               + Add note for this place
@@ -328,7 +362,23 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             </div>
           ) : (
             <p className="text-xs text-stone-600">
-              No notes posted for this place yet. Been here recently? <button type="button" onClick={() => onSuggestUpdate && onSuggestUpdate(resource.name)} className="text-amber-800 font-bold underline cursor-pointer">Leave a tip</button> to help other Forsyth County neighbors!
+              No notes posted for this place yet. Been here recently?{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  uxAnalytics.trackClick({
+                    label: `Leave a tip: ${resource.name}`,
+                    targetType: 'resource_suggest_update',
+                    pagePath: '/resources',
+                    resourceId: resource.id
+                  });
+                  onSuggestUpdate && onSuggestUpdate(resource.name);
+                }}
+                className="text-amber-800 font-bold underline cursor-pointer"
+              >
+                Leave a tip
+              </button>{' '}
+              to help other Forsyth County neighbors!
             </p>
           )}
         </div>
@@ -350,14 +400,30 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => onQuickCheck && onQuickCheck(resource.id)}
+                onClick={() => {
+                  uxAnalytics.trackClick({
+                    label: `Confirm accuracy: ${resource.name}`,
+                    targetType: 'resource_confirm',
+                    pagePath: '/resources',
+                    resourceId: resource.id
+                  });
+                  onQuickCheck && onQuickCheck(resource.id);
+                }}
                 className="px-2.5 py-1 bg-white border border-stone-300 hover:bg-stone-100 rounded text-[11px] font-semibold text-stone-700 flex items-center gap-1 cursor-pointer"
               >
                 <ThumbsUp className="w-3 h-3 text-emerald-600" /> Confirm this information looks correct
               </button>
               <button
                 type="button"
-                onClick={() => onSuggestUpdate && onSuggestUpdate(resource.name)}
+                onClick={() => {
+                  uxAnalytics.trackClick({
+                    label: `Suggest update: ${resource.name}`,
+                    targetType: 'resource_suggest_update',
+                    pagePath: '/resources',
+                    resourceId: resource.id
+                  });
+                  onSuggestUpdate && onSuggestUpdate(resource.name);
+                }}
                 className="px-2.5 py-1 bg-white border border-stone-300 hover:bg-stone-100 rounded text-[11px] font-semibold text-stone-700 flex items-center gap-1 cursor-pointer"
               >
                 <ThumbsDown className="w-3 h-3 text-amber-700" /> Suggest update
@@ -371,7 +437,15 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
           {onToggleStar ? (
             <button
               type="button"
-              onClick={() => onToggleStar(resource.id)}
+              onClick={() => {
+                uxAnalytics.trackClick({
+                  label: `Modal Star: ${resource.name}`,
+                  targetType: 'resource_star',
+                  pagePath: '/resources',
+                  resourceId: resource.id
+                });
+                onToggleStar(resource.id);
+              }}
               aria-pressed={isStarred}
               className={`btn text-xs inline-flex items-center gap-1.5 cursor-pointer border ${
                 isStarred
@@ -401,6 +475,12 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
               href={`tel:${resource.phone.replace(/[^\d+]/g, '')}`}
               onClick={(e) => {
                 e.preventDefault();
+                uxAnalytics.trackClick({
+                  label: `Modal Footer Call: ${resource.name}`,
+                  targetType: 'resource_call',
+                  pagePath: '/resources',
+                  resourceId: resource.id
+                });
                 onCall(resource.phone, resource.name);
               }}
               className="btn btn-primary text-xs inline-flex items-center gap-1.5 cursor-pointer"

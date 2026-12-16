@@ -134,6 +134,8 @@ export const CommunityVoices: React.FC<CommunityVoicesProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleLike(item.id)}
+                  aria-label={`Mark tip by ${item.userName} as helpful, ${item.likesCount || 0} votes`}
+                  aria-pressed={Boolean(likedFeedbacks[item.id])}
                   className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded transition-colors cursor-pointer ${
                     likedFeedbacks[item.id]
                       ? 'text-amber-800 bg-amber-50 font-bold'

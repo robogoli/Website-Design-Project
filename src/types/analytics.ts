@@ -52,6 +52,7 @@ export interface UxPageStat {
   uniqueVisitors: number;
   clicks: number;
   avgActiveTimeSec: number | null;
+  totalActiveTimeSec: number;
   abandonmentRate: number | null;
   exits: number;
   avgLoadTimeMs: number | null;
@@ -244,6 +245,7 @@ export interface UxAnalyticsSummary {
   // Search
   searchMetrics: {
     totalSearches: number;
+    searchInputInteractions: number;
     uniqueTermsCount: number;
     zeroResultSearches: number;
     zeroResultRate: number | null;
@@ -252,6 +254,8 @@ export interface UxAnalyticsSummary {
     avgClickedPosition: number | null;
     noClickSearches: number;
     noClickRate: number | null;
+    abandonedWithResultsCount: number;
+    abandonmentRate: number | null;
     popularTerms: UxSearchTermStat[];
     zeroResultTerms: Array<{ query: string; count: number }>;
     noClickTerms: Array<{ query: string; count: number; avgResults: number | null }>;
@@ -281,4 +285,41 @@ export interface UxAnalyticsSummary {
     navigationDifficulties: UxNavigationDifficultyAlert[];
     survey: UxSurveySummary;
   };
+}
+
+export type UxHealthStatus = 'green' | 'yellow' | 'red' | 'gray';
+
+export interface UxHealthInsight {
+  id: string;
+  headline: string;
+  explanation: string;
+  whyItMatters: string;
+  status: UxHealthStatus;
+  suggestedNextStep?: string;
+}
+
+export interface UxRecommendationItem {
+  id: string;
+  title: string;
+  status: UxHealthStatus;
+  whatDetected: string;
+  whyItMatters: string;
+  whatToInvestigate: string;
+  targetSection?: 'overview' | 'search' | 'engagement' | 'performance' | 'usability';
+  actionLabel?: string;
+}
+
+export interface UxAdminOverview {
+  isSmallSample: boolean;
+  sampleNote: string;
+  overallStatus: UxHealthStatus;
+  overallLabel: string;
+  engagementStatus: UxHealthStatus;
+  searchStatus: UxHealthStatus;
+  performanceStatus: UxHealthStatus;
+  reliabilityStatus: UxHealthStatus;
+  accessibilityStatus: UxHealthStatus;
+  usabilityIssuesCount: number;
+  insights: UxHealthInsight[];
+  recommendations: UxRecommendationItem[];
 }

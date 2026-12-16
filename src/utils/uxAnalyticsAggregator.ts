@@ -71,6 +71,16 @@ export function resolveDateWindow(
   return { startIso: start.toISOString(), endIso: endOfToday.toISOString() };
 }
 
+function toLocalDateKey(isoTimestamp: string): string {
+  const ts = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ts)) return isoTimestamp.slice(0, 10);
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -158,6 +168,45 @@ export function aggregateUxAnalytics(
     return buildEmptySummary();
   }
 
+  // Deduplicate singleton telemetry events per session/page (preserving latest measurement)
+  const seenSessionStart = new Set<string>();
+  const latestPerfBySessionPage = new Map<string, number>();
+  const latestAuditBySessionPage = new Map<string, number>();
+  const latestVitalBySessionPageMetric = new Map<string, number>();
+
+  for (let i = 0; i < sorted.length; i++) {
+    const row = sorted[i];
+    if (row.event_type === 'page_performance') {
+      latestPerfBySessionPage.set(`${row.session_id}|${row.page_path}`, i);
+    } else if (row.event_type === 'accessibility_audit') {
+      latestAuditBySessionPage.set(`${row.session_id}|${row.page_path}`, i);
+    } else if (row.event_type === 'web_vital') {
+      const metric = typeof row.metadata?.metric === 'string' ? row.metadata.metric : '';
+      if (metric) {
+        latestVitalBySessionPageMetric.set(`${row.session_id}|${row.page_path}|${metric}`, i);
+      }
+    }
+  }
+
+  const deduped: UxAnalyticsEventRow[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const row = sorted[i];
+    if (row.event_type === 'session_start') {
+      if (seenSessionStart.has(row.session_id)) continue;
+      seenSessionStart.add(row.session_id);
+    } else if (row.event_type === 'page_performance') {
+      if (latestPerfBySessionPage.get(`${row.session_id}|${row.page_path}`) !== i) continue;
+    } else if (row.event_type === 'accessibility_audit') {
+      if (latestAuditBySessionPage.get(`${row.session_id}|${row.page_path}`) !== i) continue;
+    } else if (row.event_type === 'web_vital') {
+      const metric = typeof row.metadata?.metric === 'string' ? row.metadata.metric : '';
+      if (metric && latestVitalBySessionPageMetric.get(`${row.session_id}|${row.page_path}|${metric}`) !== i) {
+        continue;
+      }
+    }
+    deduped.push(row);
+  }
+
   interface SessionAccum {
     sessionId: string;
     visitorId: string;
@@ -180,8 +229,9 @@ export function aggregateUxAnalytics(
   const sessionsMap = new Map<string, SessionAccum>();
   const visitorReturningMap = new Map<string, boolean>();
   const visitorSessionCount = new Map<string, Set<string>>();
+  let searchInputInteractions = 0;
 
-  for (const row of sorted) {
+  for (const row of deduped) {
     let sess = sessionsMap.get(row.session_id);
     if (!sess) {
       sess = {
@@ -245,7 +295,11 @@ export function aggregateUxAnalytics(
       }
     }
     if (row.event_type === 'click') {
-      sess.clicks += 1;
+      if (row.metadata?.targetType === 'search_input') {
+        searchInputInteractions += 1;
+      } else {
+        sess.clicks += 1;
+      }
     }
     if (row.event_type === 'search') {
       sess.searches += 1;
@@ -307,7 +361,7 @@ export function aggregateUxAnalytics(
     { date: string; sessions: Set<string>; visitors: Set<string>; durations: number[]; clicks: number }
   >();
   for (const sess of sessions) {
-    const dayKey = sess.firstSeenAt.slice(0, 10);
+    const dayKey = toLocalDateKey(sess.firstSeenAt);
     let bucket = trendMap.get(dayKey);
     if (!bucket) {
       bucket = {
@@ -343,26 +397,23 @@ export function aggregateUxAnalytics(
   const pageClicksMap = new Map<string, number>();
   const pageExitsMap = new Map<string, number>();
   const pageDurationsMap = new Map<string, number[]>();
+  const pageTotalActiveMap = new Map<string, number>();
   const pageLoadTimesMap = new Map<string, number[]>();
   const pageDropOffMap = new Map<string, { count: number; times: number[] }>();
   const pathCountMap = new Map<string, number>();
 
-  for (const row of sorted) {
+  for (const row of deduped) {
     const p = row.page_path;
     if (row.event_type === 'page_view') {
       pageViewsMap.set(p, (pageViewsMap.get(p) ?? 0) + 1);
       if (!pageVisitorsMap.has(p)) pageVisitorsMap.set(p, new Set());
       pageVisitorsMap.get(p)!.add(row.visitor_id);
     }
-    if (row.event_type === 'click') {
+    if (row.event_type === 'click' && row.metadata?.targetType !== 'search_input') {
       pageClicksMap.set(p, (pageClicksMap.get(p) ?? 0) + 1);
     }
     if (row.event_type === 'page_exit') {
       pageExitsMap.set(p, (pageExitsMap.get(p) ?? 0) + 1);
-      if (typeof row.metadata?.activeDurationSec === 'number') {
-        if (!pageDurationsMap.has(p)) pageDurationsMap.set(p, []);
-        pageDurationsMap.get(p)!.push(row.metadata.activeDurationSec);
-      }
     }
     if (row.event_type === 'page_performance' && typeof row.metadata?.loadTimeMs === 'number') {
       if (!pageLoadTimesMap.has(p)) pageLoadTimesMap.set(p, []);
@@ -370,7 +421,81 @@ export function aggregateUxAnalytics(
     }
   }
 
+  // Reconstruct per-visit active durations using both page_exit and session_heartbeat.currentPageActiveSec
   for (const sess of sessions) {
+    const visitMap = new Map<string, { pagePath: string; maxSec: number; hasSignal: boolean }>();
+    let visitSeq = 0;
+    let activeVisitKey: string | null = null;
+    const isSinglePageSess = sess.distinctPages.size <= 1;
+
+    const getOrCreateVisit = (visitId: string, pagePath: string) => {
+      const k = `${sess.sessionId}|${pagePath}|${visitId}`;
+      let entry = visitMap.get(k);
+      if (!entry) {
+        entry = { pagePath, maxSec: 0, hasSignal: false };
+        visitMap.set(k, entry);
+      }
+      return { key: k, entry };
+    };
+
+    for (const row of sess.events) {
+      const p = row.page_path;
+      const explicitVisitId =
+        typeof row.metadata?.pageVisitId === 'string' && row.metadata.pageVisitId
+          ? row.metadata.pageVisitId
+          : null;
+
+      if (row.event_type === 'page_view') {
+        const vid = explicitVisitId ?? `seq_${++visitSeq}`;
+        const { key } = getOrCreateVisit(vid, p);
+        activeVisitKey = key;
+      } else if (row.event_type === 'page_exit') {
+        const dur =
+          typeof row.metadata?.activeDurationSec === 'number' && Number.isFinite(row.metadata.activeDurationSec)
+            ? row.metadata.activeDurationSec
+            : null;
+        if (dur !== null && dur >= 0) {
+          let targetEntry = explicitVisitId
+            ? getOrCreateVisit(explicitVisitId, p).entry
+            : activeVisitKey && visitMap.get(activeVisitKey)?.pagePath === p
+            ? visitMap.get(activeVisitKey)!
+            : getOrCreateVisit(`seq_${Math.max(1, visitSeq)}`, p).entry;
+          targetEntry.hasSignal = true;
+          targetEntry.maxSec = Math.max(targetEntry.maxSec, dur);
+        }
+      } else if (row.event_type === 'session_heartbeat') {
+        const curPageDur =
+          typeof row.metadata?.currentPageActiveSec === 'number' &&
+          Number.isFinite(row.metadata.currentPageActiveSec)
+            ? row.metadata.currentPageActiveSec
+            : isSinglePageSess && typeof row.metadata?.totalActiveSessionSec === 'number'
+            ? row.metadata.totalActiveSessionSec
+            : isSinglePageSess && typeof row.metadata?.activeDurationSec === 'number'
+            ? row.metadata.activeDurationSec
+            : null;
+
+        if (curPageDur !== null && curPageDur >= 0) {
+          let targetEntry = explicitVisitId
+            ? getOrCreateVisit(explicitVisitId, p).entry
+            : activeVisitKey && visitMap.get(activeVisitKey)?.pagePath === p
+            ? visitMap.get(activeVisitKey)!
+            : getOrCreateVisit(`seq_${Math.max(1, visitSeq)}`, p).entry;
+          targetEntry.hasSignal = true;
+          targetEntry.maxSec = Math.max(targetEntry.maxSec, curPageDur);
+        }
+      }
+    }
+
+    for (const visit of visitMap.values()) {
+      if (!visit.hasSignal) continue;
+      if (!pageDurationsMap.has(visit.pagePath)) pageDurationsMap.set(visit.pagePath, []);
+      pageDurationsMap.get(visit.pagePath)!.push(visit.maxSec);
+      pageTotalActiveMap.set(
+        visit.pagePath,
+        (pageTotalActiveMap.get(visit.pagePath) ?? 0) + visit.maxSec
+      );
+    }
+
     if (sess.pageOrder.length > 1) {
       const pathStr = sess.pageOrder.slice(0, 5).map(formatPageLabel).join(' → ');
       pathCountMap.set(pathStr, (pathCountMap.get(pathStr) ?? 0) + 1);
@@ -392,7 +517,8 @@ export function aggregateUxAnalytics(
   const allPages = new Set([
     ...pageViewsMap.keys(),
     ...pageClicksMap.keys(),
-    ...pageExitsMap.keys()
+    ...pageExitsMap.keys(),
+    ...pageDurationsMap.keys()
   ]);
 
   const pageStatsRaw: UxPageStat[] = Array.from(allPages).map((pagePath) => {
@@ -405,6 +531,7 @@ export function aggregateUxAnalytics(
     const loads = pageLoadTimesMap.get(pagePath) ?? [];
     const avgActiveTimeSec =
       durations.length > 0 ? Math.round((average(durations) ?? 0) * 10) / 10 : null;
+    const totalActiveTimeSec = Math.round((pageTotalActiveMap.get(pagePath) ?? 0) * 10) / 10;
     const avgLoadTimeMs = loads.length > 0 ? Math.round(average(loads) ?? 0) : null;
 
     return {
@@ -414,6 +541,7 @@ export function aggregateUxAnalytics(
       uniqueVisitors: pageVisitorsMap.get(pagePath)?.size ?? 0,
       clicks: pageClicksMap.get(pagePath) ?? 0,
       avgActiveTimeSec,
+      totalActiveTimeSec,
       abandonmentRate,
       exits,
       avgLoadTimeMs,
@@ -447,10 +575,11 @@ export function aggregateUxAnalytics(
     }))
     .sort((a, b) => b.clicks - a.clicks);
 
-  // Top clicked UI buttons & links
+  // Top clicked UI buttons & links (excluding search_input typing telemetry)
   const buttonClickMap = new Map<string, UxButtonClickStat>();
-  for (const row of sorted) {
+  for (const row of deduped) {
     if (row.event_type !== 'click') continue;
+    if (row.metadata?.targetType === 'search_input') continue;
     const label = typeof row.metadata?.label === 'string' ? row.metadata.label : 'Button';
     const targetType = typeof row.metadata?.targetType === 'string' ? row.metadata.targetType : 'ui';
     const key = `${row.page_path}|${targetType}|${label}`;
@@ -516,7 +645,7 @@ export function aggregateUxAnalytics(
     }
   >();
 
-  for (const row of sorted) {
+  for (const row of deduped) {
     if (row.event_type === 'resource_open' && row.resource_id) {
       const meta = row.metadata ?? {};
       const clicksBefore = typeof meta.clicksBeforeOpen === 'number' ? meta.clicksBeforeOpen : null;
@@ -745,6 +874,8 @@ export function aggregateUxAnalytics(
     { targetType: 'resource' | 'event'; targetId: string; title: string; opens: number; positions: number[] }
   >();
   const clickedPositions: number[] = [];
+  let abandonedWithResultsCount = 0;
+  let searchesWithResultsCount = 0;
 
   for (const sess of sessions) {
     const sessEvents = sess.events;
@@ -758,12 +889,17 @@ export function aggregateUxAnalytics(
         const resultsCount =
           typeof evt.metadata?.resultsCount === 'number' ? evt.metadata.resultsCount : 0;
         const isZero = evt.metadata?.isZeroResult === true || resultsCount === 0;
+        const evtTs = Date.parse(evt.created_at);
 
-        // Inspect subsequent events in same session to determine clicks or immediate exit
+        // Inspect subsequent events within 5 minutes in same session to determine clicks or immediate exit
         let hadClickAfter = false;
         let hadAnySubsequentAction = false;
         for (let j = i + 1; j < sessEvents.length; j++) {
           const next = sessEvents[j];
+          const nextTs = Date.parse(next.created_at);
+          if (Number.isFinite(evtTs) && Number.isFinite(nextTs) && nextTs - evtTs > 5 * 60 * 1000) {
+            break;
+          }
           if (next.event_type === 'search_result_click') {
             const clickedQ =
               typeof next.metadata?.query === 'string' ? next.metadata.query.toLowerCase() : '';
@@ -779,9 +915,16 @@ export function aggregateUxAnalytics(
             next.event_type === 'resource_open' ||
             next.event_type === 'event_open' ||
             next.event_type === 'page_view' ||
-            next.event_type === 'click'
+            (next.event_type === 'click' && next.metadata?.targetType !== 'search_input')
           ) {
             hadAnySubsequentAction = true;
+          }
+        }
+
+        if (!isZero) {
+          searchesWithResultsCount += 1;
+          if (!hadClickAfter) {
+            abandonedWithResultsCount += 1;
           }
         }
 
@@ -860,8 +1003,12 @@ export function aggregateUxAnalytics(
 
   const totalSearches = popularTerms.reduce((s, t) => s + t.count, 0);
   const zeroResultSearches = popularTerms.reduce((s, t) => s + t.zeroResultsCount, 0);
-  const searchClicks = sorted.filter((r) => r.event_type === 'search_result_click').length;
+  const searchClicks = deduped.filter((r) => r.event_type === 'search_result_click').length;
   const noClickSearches = popularTerms.reduce((s, t) => s + t.noClickCount, 0);
+  const searchAbandonmentRate =
+    searchesWithResultsCount > 0
+      ? Math.round((abandonedWithResultsCount / searchesWithResultsCount) * 1000) / 10
+      : null;
 
   const zeroResultTerms = popularTerms
     .filter((t) => t.zeroResultsCount > 0)
@@ -928,7 +1075,7 @@ export function aggregateUxAnalytics(
   const surveyFound = { yes: 0, stillLooking: 0, no: 0 };
   const surveyTagCounts = new Map<string, number>();
 
-  for (const row of sorted) {
+  for (const row of deduped) {
     if (row.event_type === 'page_performance') {
       const loadMs = typeof row.metadata?.loadTimeMs === 'number' ? row.metadata.loadTimeMs : null;
       const ttfbMs = typeof row.metadata?.ttfbMs === 'number' ? row.metadata.ttfbMs : null;
@@ -1223,7 +1370,7 @@ export function aggregateUxAnalytics(
   };
 
   return {
-    totalEvents: sorted.length,
+    totalEvents: deduped.length,
     hasAnyTelemetry: true,
     totalSessions,
     uniqueVisitors,
@@ -1268,6 +1415,7 @@ export function aggregateUxAnalytics(
     dropOffPoints,
     searchMetrics: {
       totalSearches,
+      searchInputInteractions,
       uniqueTermsCount: popularTerms.length,
       zeroResultSearches,
       zeroResultRate,
@@ -1279,6 +1427,8 @@ export function aggregateUxAnalytics(
           : null,
       noClickSearches,
       noClickRate,
+      abandonedWithResultsCount,
+      abandonmentRate: searchAbandonmentRate,
       popularTerms,
       zeroResultTerms,
       noClickTerms,
@@ -1345,6 +1495,7 @@ function buildEmptySummary(): UxAnalyticsSummary {
     dropOffPoints: [],
     searchMetrics: {
       totalSearches: 0,
+      searchInputInteractions: 0,
       uniqueTermsCount: 0,
       zeroResultSearches: 0,
       zeroResultRate: null,
@@ -1353,6 +1504,8 @@ function buildEmptySummary(): UxAnalyticsSummary {
       avgClickedPosition: null,
       noClickSearches: 0,
       noClickRate: null,
+      abandonedWithResultsCount: 0,
+      abandonmentRate: null,
       popularTerms: [],
       zeroResultTerms: [],
       noClickTerms: [],

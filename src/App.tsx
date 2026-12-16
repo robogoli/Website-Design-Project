@@ -1,5 +1,5 @@
 // Import React core hooks, Suspense boundary, and lazy-loading utility
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
 // Import vector icons from Lucide icon library for scroll controls, starring, and notification banners
 import { ArrowDown, ArrowUp, Bell, Star, X } from 'lucide-react';
 
@@ -11,8 +11,14 @@ import { CATEGORIES } from './data/mockData';
 import { useResources } from './hooks/useResources';
 import { useFeedback } from './hooks/useFeedback';
 import { useSiteStats } from './hooks/useSiteStats';
-// Import typo-recovery category suggestions helper
-import { suggestSearchCorrections } from './utils/resourceSearch';
+// Import typo-recovery category suggestions, ranked autocomplete, and unified resource scorer
+import {
+  autocorrectQuery,
+  getSearchSuggestions,
+  scoreResourceMatch,
+  suggestSearchCorrections,
+  type SearchSuggestionItem
+} from './utils/resourceSearch';
 // Import privacy-safe UX & usability analytics engine
 import { uxAnalytics } from './utils/uxAnalytics';
 // Import shared Supabase client for auth session state listener
@@ -247,6 +253,7 @@ function PublicApp() {
   useEffect(() => {
     uxAnalytics.initBrowserSession('/resources');
     return () => {
+      hasMountedTabRef.current = false;
       uxAnalytics.destroy();
     };
   }, []);
@@ -262,11 +269,11 @@ function PublicApp() {
     uxAnalytics.checkInternalLinks(pagePath);
   }, [currentTab]);
 
-  // Debounced resource search telemetry
+  // Debounced settled search analytics (>= 3 chars and 1.5s typing pause)
   useEffect(() => {
     if (currentTab !== 'resources') return;
     const trimmed = effectiveSearchQuery.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < 3) {
       lastTrackedSearchSigRef.current = '';
       return;
     }
@@ -283,6 +290,80 @@ function PublicApp() {
     });
   }, [currentTab, effectiveSearchQuery, filteredResources.length, autocorrectResult.wasCorrected, isAutocorrectBypassed]);
 
+  const computeMatchingResourceCount = (rawQuery: string, overrideCategory?: typeof selectedCategory): number => {
+    const q = rawQuery.trim();
+    const activeCat = overrideCategory ?? selectedCategory;
+    return allResources.filter((r) => {
+      if (showStarredOnly && !starredResources[r.id]) return false;
+      if (activeCat !== 'all' && r.category !== activeCat) return false;
+      if (selectedDistrict !== 'all' && r.district !== selectedDistrict) {
+        return false;
+      }
+      return q ? scoreResourceMatch(r, q) > 0 : true;
+    }).length;
+  };
+
+  const heroSuggestions = useMemo(
+    () => getSearchSuggestions(searchQuery, allResources, CATEGORIES, 8),
+    [searchQuery, allResources]
+  );
+
+  const handleHeroSearchSubmit = (
+    trigger: 'enter' | 'suggestion' | 'quick_chip' | 'blur',
+    submittedQuery: string
+  ) => {
+    const auto = autocorrectQuery(submittedQuery);
+    const resolved =
+      auto.wasCorrected && !isAutocorrectBypassed ? auto.correctedQuery : submittedQuery;
+    const trimmed = resolved.trim();
+    if (trimmed.length < 2) return;
+
+    const resultsCount = computeMatchingResourceCount(trimmed);
+    lastTrackedSearchSigRef.current = `${trimmed.toLowerCase()}|${resultsCount}`;
+    uxAnalytics.trackCompletedSearch({
+      query: trimmed,
+      scope: 'resources',
+      resultsCount,
+      wasAutocorrected: auto.wasCorrected && !isAutocorrectBypassed,
+      trigger,
+      pagePath: '/resources'
+    });
+  };
+
+  const handleHeroSelectSuggestion = (suggestion: SearchSuggestionItem) => {
+    uxAnalytics.trackClick({
+      label: `Search suggestion: ${suggestion.label}`,
+      targetType: 'search_suggestion',
+      pagePath: '/resources',
+      resourceId: suggestion.resourceId
+    });
+
+    if (suggestion.kind === 'category' && suggestion.category) {
+      setSelectedCategory(suggestion.category);
+      setSearchQuery('');
+      const count = computeMatchingResourceCount('', suggestion.category);
+      uxAnalytics.trackCompletedSearch({
+        query: suggestion.label,
+        scope: 'resources',
+        resultsCount: count,
+        trigger: 'suggestion',
+        pagePath: '/resources'
+      });
+      return;
+    }
+
+    setSearchQuery(suggestion.label);
+    const count = computeMatchingResourceCount(suggestion.label);
+    lastTrackedSearchSigRef.current = `${suggestion.label.trim().toLowerCase()}|${count}`;
+    uxAnalytics.trackCompletedSearch({
+      query: suggestion.label,
+      scope: 'resources',
+      resultsCount: count,
+      trigger: 'suggestion',
+      pagePath: '/resources'
+    });
+  };
+
   const handleSelectResource = (
     res: ResourceItem,
     options?: { source?: 'directory' | 'starred' | 'search' | 'chatbot'; position?: number }
@@ -296,6 +377,7 @@ function PublicApp() {
       pagePath: `/${currentTab}`,
       source: resolvedSource,
       searchQuery: q || undefined,
+      searchResultsCount: q ? filteredResources.length : undefined,
       resultPosition: options?.position
     });
     setActiveResourceId(res.id);
@@ -523,16 +605,6 @@ function PublicApp() {
         }}
       />
 
-      {/* HTML5 datalist providing native autocomplete across all categories and verified listings */}
-      <datalist id="civic-search-suggestions">
-        {CATEGORIES.filter(c => c.id !== 'all').map(cat => (
-          <option key={`cat-${cat.id}`} value={cat.label} />
-        ))}
-        {allResources.map(r => (
-          <option key={r.id} value={r.name} />
-        ))}
-      </datalist>
-
       {/* Main semantic content area holding directory views */}
       <main id="main-content" className="flex-1 py-6 sm:py-8">
         {/* TAB 1: FIND RESOURCES */}
@@ -546,6 +618,9 @@ function PublicApp() {
               autocorrectResult={autocorrectResult}
               isAutocorrectBypassed={isAutocorrectBypassed}
               onBypassAutocorrect={bypassAutocorrect}
+              suggestions={heroSuggestions}
+              onSelectSuggestion={handleHeroSelectSuggestion}
+              onSearchSubmit={handleHeroSearchSubmit}
             />
 
             {/* Filter controls section for categories and geographic zones */}
@@ -562,7 +637,15 @@ function PublicApp() {
                   <select
                     id="mobile-category-filter"
                     value={selectedCategory}
-                    onChange={(e) => setSelectedCategory(e.target.value as typeof selectedCategory)}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as typeof selectedCategory;
+                      setSelectedCategory(nextCat);
+                      uxAnalytics.trackClick({
+                        label: `Mobile Category: ${nextCat}`,
+                        targetType: 'category_filter',
+                        pagePath: '/resources'
+                      });
+                    }}
                     className="form-control py-2 text-xs font-semibold bg-stone-50"
                   >
                     {CATEGORIES.map((cat) => {
@@ -589,7 +672,15 @@ function PublicApp() {
                   <select
                     id="mobile-district-filter"
                     value={selectedDistrict}
-                    onChange={(e) => setSelectedDistrict(e.target.value as DistrictType)}
+                    onChange={(e) => {
+                      const nextDist = e.target.value as DistrictType;
+                      setSelectedDistrict(nextDist);
+                      uxAnalytics.trackClick({
+                        label: `Mobile District: ${nextDist}`,
+                        targetType: 'district_filter',
+                        pagePath: '/resources'
+                      });
+                    }}
                     className="form-control py-2 text-xs font-semibold bg-stone-50"
                   >
                     {districts.map((dist) => (
@@ -697,7 +788,14 @@ function PublicApp() {
                     <input
                       type="checkbox"
                       checked={sortByRecent}
-                      onChange={(e) => setSortByRecent(e.target.checked)}
+                      onChange={(e) => {
+                        setSortByRecent(e.target.checked);
+                        uxAnalytics.trackClick({
+                          label: e.target.checked ? 'Sort: Recently verified first' : 'Sort: Default',
+                          targetType: 'sort_toggle',
+                          pagePath: '/resources'
+                        });
+                      }}
                       className="w-3.5 h-3.5 accent-amber-800 rounded cursor-pointer"
                     />
                     <span>Recently verified first</span>
@@ -734,7 +832,14 @@ function PublicApp() {
                   </h2>
                   <button
                     type="button"
-                    onClick={() => setShowStarredOnly(true)}
+                    onClick={() => {
+                      uxAnalytics.trackClick({
+                        label: 'Filter to Starred Only',
+                        targetType: 'starred_filter',
+                        pagePath: '/resources'
+                      });
+                      setShowStarredOnly(true);
+                    }}
                     className="text-xs font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
                   >
                     Filter to Starred Only &rarr;
@@ -749,9 +854,25 @@ function PublicApp() {
                       onSelect={(selected) =>
                         handleSelectResource(selected, { source: 'starred', position: idx + 1 })
                       }
-                      onCall={handleInitiateCall}
+                      onCall={(phone, name) => {
+                        uxAnalytics.trackClick({
+                          label: `Call: ${name}`,
+                          targetType: 'resource_call',
+                          pagePath: '/resources',
+                          resourceId: res.id
+                        });
+                        handleInitiateCall(phone, name);
+                      }}
                       isStarred={true}
-                      onToggleStar={toggleStarResource}
+                      onToggleStar={(id) => {
+                        uxAnalytics.trackClick({
+                          label: `Star resource: ${res.name}`,
+                          targetType: 'resource_star',
+                          pagePath: '/resources',
+                          resourceId: id
+                        });
+                        toggleStarResource(id);
+                      }}
                     />
                   ))}
                 </div>
@@ -877,6 +998,11 @@ function PublicApp() {
                             key={cat.id}
                             type="button"
                             onClick={() => {
+                              uxAnalytics.trackClick({
+                                label: `Search suggestion chip: ${cat.label}`,
+                                targetType: 'category_correction',
+                                pagePath: '/resources'
+                              });
                               setSearchQuery('');
                               setSelectedCategory(cat.id);
                             }}
@@ -890,7 +1016,14 @@ function PublicApp() {
 
                     <button
                       type="button"
-                      onClick={resetFilters}
+                      onClick={() => {
+                        uxAnalytics.trackClick({
+                          label: 'Clear All Filters',
+                          targetType: 'reset_filters',
+                          pagePath: '/resources'
+                        });
+                        resetFilters();
+                      }}
                       className="btn btn-primary text-xs cursor-pointer"
                     >
                       Clear All Filters
@@ -908,9 +1041,29 @@ function PublicApp() {
               isFallbackData={isFeedbackFallback}
               loadError={feedbackLoadError}
               likedFeedbacks={likedFeedbacks}
-              onToggleLike={toggleLike}
-              onViewAll={() => setCurrentTab('feedback')}
+              onToggleLike={(id) => {
+                uxAnalytics.trackClick({
+                  label: 'Community preview helpful heart',
+                  targetType: 'feedback_helpful',
+                  pagePath: '/resources',
+                  extraMetadata: { feedbackId: id }
+                });
+                toggleLike(id);
+              }}
+              onViewAll={() => {
+                uxAnalytics.trackClick({
+                  label: 'View All Notes',
+                  targetType: 'community_cta',
+                  pagePath: '/resources'
+                });
+                setCurrentTab('feedback');
+              }}
               onShareNote={() => {
+                uxAnalytics.trackClick({
+                  label: 'Share a Note',
+                  targetType: 'community_cta',
+                  pagePath: '/resources'
+                });
                 setFeedbackPrefillResource('');
                 setCurrentTab('feedback');
               }}
@@ -1024,6 +1177,11 @@ function PublicApp() {
               <button
                 type="button"
                 onClick={() => {
+                  uxAnalytics.trackClick({
+                    label: 'View Community Notes Toast',
+                    targetType: 'toast_action',
+                    pagePath: `/${currentTab}`
+                  });
                   setCurrentTab('feedback');
                   dismissNotification();
                 }}

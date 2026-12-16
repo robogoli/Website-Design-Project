@@ -143,6 +143,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   const [activeEvent, setActiveEvent] = useState<AdminEventRecord | null>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(activeEvent));
   const lastTrackedEventSearchRef = useRef('');
+  const suppressBlurSubmitRef = useRef(false);
 
   useEffect(() => {
     if (!activeEvent) return;
@@ -212,10 +213,10 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
       .map((entry) => entry.evt);
   }, [eventsList, effectiveSearchQuery, selectedDistrict, selectedCategory, upcomingOnly]);
 
-  // Debounced search analytics for community events
+  // Debounced settled search analytics for community events (>= 3 chars and 1.5s typing pause)
   useEffect(() => {
     const trimmed = effectiveSearchQuery.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < 3) {
       lastTrackedEventSearchRef.current = '';
       return;
     }
@@ -232,14 +233,38 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     });
   }, [effectiveSearchQuery, filteredEvents.length, autocorrectResult.wasCorrected, isAutocorrectBypassed]);
 
+  const handleEventSearchSubmit = (trigger: 'enter' | 'blur', rawQuery: string) => {
+    const auto = autocorrectQuery(rawQuery);
+    const resolved =
+      auto.wasCorrected && !isAutocorrectBypassed ? auto.correctedQuery : rawQuery;
+    const trimmed = resolved.trim();
+    if (trimmed.length < 2) return;
+
+    const count = eventsList.filter((evt) => {
+      if (selectedDistrict !== 'all' && evt.district !== selectedDistrict) return false;
+      if (selectedCategory !== 'all' && evt.category !== selectedCategory) return false;
+      if (upcomingOnly && getEventRecencyBadge(evt.date)?.isPast) return false;
+      return scoreEventMatch(evt, trimmed) > 0;
+    }).length;
+
+    lastTrackedEventSearchRef.current = `${trimmed.toLowerCase()}|${count}`;
+    uxAnalytics.trackCompletedSearch({
+      query: trimmed,
+      scope: 'events',
+      resultsCount: count,
+      wasAutocorrected: auto.wasCorrected && !isAutocorrectBypassed,
+      trigger,
+      pagePath: '/events'
+    });
+  };
+
   const handleOpenEvent = (
     evt: AdminEventRecord,
     index: number,
-    source: 'events_list' | 'search' | 'call' | 'register',
-    openModal = false
+    source: 'events_list' | 'search' = 'events_list'
   ) => {
     const query = effectiveSearchQuery.trim();
-    const resolvedSource = query && (source === 'events_list' || openModal) ? 'search' : source;
+    const resolvedSource = query ? 'search' : source;
     uxAnalytics.trackEventOpen({
       eventId: evt.id,
       title: evt.title,
@@ -247,11 +272,10 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
       pagePath: '/events',
       source: resolvedSource,
       searchQuery: query || undefined,
+      searchResultsCount: query ? filteredEvents.length : undefined,
       resultPosition: query ? index + 1 : undefined
     });
-    if (openModal) {
-      setActiveEvent(evt);
-    }
+    setActiveEvent(evt);
   };
 
   return (
@@ -281,14 +305,43 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 id="events-search-input"
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  uxAnalytics.trackSearchInput({
+                    query: val,
+                    scope: 'events',
+                    pagePath: '/events'
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
+                    handleEventSearchSubmit('enter', searchQuery);
+                  }
+                }}
+                onBlur={() => {
+                  const skip = suppressBlurSubmitRef.current;
+                  suppressBlurSubmitRef.current = false;
+                  if (!skip && searchQuery.trim().length >= 2) {
+                    handleEventSearchSubmit('blur', searchQuery);
+                  }
+                }}
                 placeholder="Search events by topic, organizer, or location (e.g., food pantry, tax clinic, car care)..."
                 className="w-full pl-10 pr-10 py-2.5 text-sm bg-white border border-stone-200 rounded-xl text-stone-900 placeholder:text-stone-400 shadow-2xs focus:outline-none focus:border-amber-800 focus:ring-2 focus:ring-amber-500/20"
               />
               {searchQuery && (
                 <button
                   type="button"
+                  onMouseDown={() => {
+                    suppressBlurSubmitRef.current = true;
+                  }}
                   onClick={() => {
+                    uxAnalytics.clearPendingSearch();
+                    uxAnalytics.trackClick({
+                      label: 'Clear event search',
+                      targetType: 'clear_search',
+                      pagePath: '/events'
+                    });
                     setSearchQuery('');
                     setBypassedLiteralQuery(null);
                   }}
@@ -330,7 +383,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
               <select
                 id="events-mobile-category"
                 value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value as CategoryType | 'all')}
+                onChange={(e) => {
+                  const nextCat = e.target.value as CategoryType | 'all';
+                  setSelectedCategory(nextCat);
+                  uxAnalytics.trackClick({
+                    label: `Mobile Event Category: ${nextCat}`,
+                    targetType: 'event_category_filter',
+                    pagePath: '/events'
+                  });
+                }}
                 className="form-control py-2 text-xs font-semibold bg-white"
               >
                 {CATEGORIES.map((cat) => {
@@ -354,7 +415,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
               <select
                 id="events-mobile-district"
                 value={selectedDistrict}
-                onChange={(e) => setSelectedDistrict(e.target.value as DistrictType | 'all')}
+                onChange={(e) => {
+                  const nextDist = e.target.value as DistrictType | 'all';
+                  setSelectedDistrict(nextDist);
+                  uxAnalytics.trackClick({
+                    label: `Mobile Event District: ${nextDist}`,
+                    targetType: 'event_district_filter',
+                    pagePath: '/events'
+                  });
+                }}
                 className="form-control py-2 text-xs font-semibold bg-white"
               >
                 {districts.map((dist) => (
@@ -535,7 +604,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleOpenEvent(evt, evtIndex, 'events_list', true)}
+                  onClick={() => handleOpenEvent(evt, evtIndex, 'events_list')}
                   aria-haspopup="dialog"
                   className="btn btn-outline text-xs whitespace-nowrap cursor-pointer"
                 >
@@ -553,7 +622,17 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                         pagePath: '/events',
                         eventId: evt.id
                       });
-                      handleOpenEvent(evt, evtIndex, 'register', false);
+                      const q = effectiveSearchQuery.trim();
+                      if (q) {
+                        uxAnalytics.trackEventSearchAction({
+                          eventId: evt.id,
+                          title: evt.title,
+                          searchQuery: q,
+                          searchResultsCount: filteredEvents.length,
+                          resultPosition: evtIndex + 1,
+                          pagePath: '/events'
+                        });
+                      }
                     }}
                     className="btn btn-outline text-xs whitespace-nowrap inline-flex items-center gap-1.5"
                   >
@@ -572,7 +651,17 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                       pagePath: '/events',
                       eventId: evt.id
                     });
-                    handleOpenEvent(evt, evtIndex, 'call', false);
+                    const q = effectiveSearchQuery.trim();
+                    if (q) {
+                      uxAnalytics.trackEventSearchAction({
+                        eventId: evt.id,
+                        title: evt.title,
+                        searchQuery: q,
+                        searchResultsCount: filteredEvents.length,
+                        resultPosition: evtIndex + 1,
+                        pagePath: '/events'
+                      });
+                    }
                     onCall(evt.contactPhone, evt.title);
                   }}
                   className="btn btn-primary text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
@@ -595,6 +684,12 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
             <button
               type="button"
               onClick={() => {
+                uxAnalytics.clearPendingSearch();
+                uxAnalytics.trackClick({
+                  label: 'Reset Event Filters',
+                  targetType: 'reset_filters',
+                  pagePath: '/events'
+                });
                 setSearchQuery('');
                 setBypassedLiteralQuery(null);
                 setSelectedDistrict('all');
@@ -716,6 +811,14 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                   href={activeEvent.registrationLink}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => {
+                    uxAnalytics.trackClick({
+                      label: `Modal Register: ${activeEvent.title}`,
+                      targetType: 'event_register',
+                      pagePath: '/events',
+                      eventId: activeEvent.id
+                    });
+                  }}
                   className="btn btn-outline text-xs inline-flex items-center gap-1.5"
                 >
                   <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -726,6 +829,12 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 href={`tel:${activeEvent.contactPhone.replace(/[^\d+]/g, '')}`}
                 onClick={(e) => {
                   e.preventDefault();
+                  uxAnalytics.trackClick({
+                    label: `Modal Call Event: ${activeEvent.title}`,
+                    targetType: 'event_call',
+                    pagePath: '/events',
+                    eventId: activeEvent.id
+                  });
                   onCall(activeEvent.contactPhone, activeEvent.title);
                 }}
                 className="btn btn-primary text-xs inline-flex items-center gap-1.5 cursor-pointer"

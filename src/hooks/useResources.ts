@@ -166,10 +166,15 @@ export function useResources() {
       }))
       .filter(entry => !q || entry.score > 0);
 
-    // Sort by verification date when checked, or strictly by relevance score when searching
+    // Sort by verification date when checked (preserving relevance tiers when searching), or strictly by relevance score
     if (sortByRecent) {
       return [...scoredMatches]
         .sort((a, b) => {
+          if (q) {
+            const tierA = Math.floor(a.score / 500);
+            const tierB = Math.floor(b.score / 500);
+            if (tierA !== tierB) return tierB - tierA;
+          }
           const dateDiff =
             parseVerificationTimestamp(b.item.verificationDate) -
             parseVerificationTimestamp(a.item.verificationDate);

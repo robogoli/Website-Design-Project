@@ -2,6 +2,8 @@
 import React from 'react';
 // Import Lucide icons for call action, clipboard copy, device notice, and checkmark
 import { PhoneCall, Copy, AlertCircle, Check } from 'lucide-react';
+// Import accessibility focus-trap hook for keyboard navigation inside dialogs
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 // Props interface defining telephone details and dialog callbacks
 interface CallPromptModalProps {
@@ -34,6 +36,8 @@ export const CallPromptModal: React.FC<CallPromptModalProps> = ({
   onClose,
   onCopy
 }) => {
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
+
   // Do not render DOM nodes when the modal is closed
   if (!isOpen) return null;
 
@@ -48,6 +52,7 @@ export const CallPromptModal: React.FC<CallPromptModalProps> = ({
     >
       {/* Modal card preventing click propagation to the backdrop */}
       <div
+        ref={dialogRef}
         className="modal-dialog max-w-md space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
