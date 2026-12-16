@@ -18,6 +18,12 @@ import type {
   AdminSchemaStatus,
   SiteStatsSnapshot
 } from '../types/admin';
+import type { UxAnalyticsEventRow } from '../types/analytics';
+import {
+  filterEligibleBaselineFeedback,
+  readDeletedFeedbackMirror,
+  writeDeletedFeedbackMirror
+} from './feedbackSync';
 
 // Raw snake_case shape stored in public.community_resources
 interface ResourceDbRow {
@@ -370,18 +376,22 @@ export async function fetchPublishedEvents(): Promise<PublishedEventsResult> {
 
 // Probe which admin schema tables have already been provisioned in Supabase
 export async function checkAdminSchemaStatus(): Promise<AdminSchemaStatus> {
-  const [resCheck, evtCheck, noteCheck, logCheck] = await Promise.all([
+  const [resCheck, evtCheck, noteCheck, logCheck, uxCheck, fbTrackCheck] = await Promise.all([
     supabase.from('community_resources').select('id').limit(1),
     supabase.from('community_events').select('id').limit(1),
     supabase.from('admin_notes').select('id').limit(1),
-    supabase.from('admin_activity_logs').select('id').limit(1)
+    supabase.from('admin_activity_logs').select('id').limit(1),
+    supabase.from('analytics_events').select('id').limit(1),
+    supabase.from('deleted_baseline_feedbacks').select('feedback_id').limit(1)
   ]);
 
   return {
     resourcesTableReady: !isMissingTableError(resCheck.error),
     eventsTableReady: !isMissingTableError(evtCheck.error),
     notesTableReady: !isMissingTableError(noteCheck.error),
-    activityTableReady: !isMissingTableError(logCheck.error)
+    activityTableReady: !isMissingTableError(logCheck.error),
+    analyticsTableReady: !isMissingTableError(uxCheck.error),
+    feedbackTrackingTableReady: !isMissingTableError(fbTrackCheck.error)
   };
 }
 
@@ -580,9 +590,68 @@ export async function importBaselineEvents(adminUserId?: string): Promise<number
   return payloads.length;
 }
 
-// Migrate verified baseline community feedback notes into Supabase without overwriting existing rows
-export async function importBaselineFeedback(): Promise<number> {
-  const payload = INITIAL_COMMUNITY_FEEDBACKS.map((item) => ({
+// Fetch all deleted baseline feedback IDs tracked in Supabase (plus local mirror if table is not yet migrated)
+export async function fetchDeletedBaselineFeedbackIds(): Promise<Set<string>> {
+  const deletedIds = readDeletedFeedbackMirror();
+
+  const { data, error } = await supabase
+    .from('deleted_baseline_feedbacks')
+    .select('feedback_id');
+
+  if (error) {
+    if (!isMissingTableError(error)) {
+      console.error('Unable to read deleted baseline feedback history:', error);
+    }
+    return deletedIds;
+  }
+
+  const cloudIds = ((data ?? []) as Array<{ feedback_id: string }>)
+    .map((row) => row.feedback_id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  return writeDeletedFeedbackMirror(cloudIds);
+}
+
+// Record deleted feedback IDs so future baseline imports never restore deleted baseline records
+export async function recordDeletedBaselineFeedbackIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+  if (uniqueIds.length === 0) return;
+
+  writeDeletedFeedbackMirror(uniqueIds);
+
+  const payload = uniqueIds.map((feedbackId) => ({ feedback_id: feedbackId }));
+  const { error } = await supabase
+    .from('deleted_baseline_feedbacks')
+    .upsert(payload, { onConflict: 'feedback_id', ignoreDuplicates: true });
+
+  if (error && !isMissingTableError(error)) {
+    console.error('Unable to persist deleted baseline feedback tracking:', error);
+  }
+}
+
+export interface BaselineFeedbackImportResult {
+  importedCount: number;
+  skippedDeletedCount: number;
+}
+
+// Explicitly import ONLY baseline feedback notes that have not been previously deleted
+export async function importBaselineFeedback(): Promise<BaselineFeedbackImportResult> {
+  const deletedIds = await fetchDeletedBaselineFeedbackIds();
+  const { eligibleItems, skippedDeletedCount } = filterEligibleBaselineFeedback(
+    INITIAL_COMMUNITY_FEEDBACKS,
+    deletedIds
+  );
+
+  if (eligibleItems.length === 0) {
+    return {
+      importedCount: 0,
+      skippedDeletedCount
+    };
+  }
+
+  const payload = eligibleItems.map((item) => ({
     id: item.id,
     user_name: item.userName,
     resource_name: item.resourceName ?? null,
@@ -592,19 +661,22 @@ export async function importBaselineFeedback(): Promise<number> {
     is_anonymous: item.isAnonymous,
     submitted_at: item.submittedAt,
     status: item.status,
-    likes_count: item.likesCount ?? 0,
+    likes_count: item.likesCount ?? 0
   }));
 
   const { error } = await supabase
     .from('community_feedbacks')
     .upsert(payload, {
       onConflict: 'id',
-      ignoreDuplicates: true,
+      ignoreDuplicates: true
     });
 
   if (error) throw error;
 
-  return payload.length;
+  return {
+    importedCount: payload.length,
+    skippedDeletedCount
+  };
 }
 
 // Fetch private internal administrator notes ordered pinned-first then newest updated
@@ -712,17 +784,35 @@ export async function updateFeedbackStatus(
   if (error) throw error;
 }
 
-// Delete an inappropriate or resolved feedback submission
+// Delete an inappropriate or resolved feedback submission and verify PostgreSQL deletion
 export async function deleteFeedbackSubmission(id: string): Promise<void> {
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('community_feedbacks')
     .delete()
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
 
   if (error) throw error;
+
+  if (!data || data.length === 0) {
+    const { data: stillExists, error: checkError } = await supabase
+      .from('community_feedbacks')
+      .select('id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (checkError) throw checkError;
+    if (stillExists) {
+      throw new Error(
+        'Feedback deletion did not complete in Supabase. Verify administrator DELETE permissions on community_feedbacks.'
+      );
+    }
+  }
+
+  await recordDeletedBaselineFeedbackIds([id]);
 }
 
-// Permanently delete all community feedback submissions from Supabase
+// Permanently delete all community feedback submissions from Supabase and record baseline tombstones
 export async function deleteAllFeedbackSubmissions(): Promise<number> {
   const { data, error } = await supabase
     .from('community_feedbacks')
@@ -731,7 +821,22 @@ export async function deleteAllFeedbackSubmissions(): Promise<number> {
     .select('id');
 
   if (error) throw error;
-  return data?.length ?? 0;
+
+  const { count: remainingCount, error: remainingError } = await supabase
+    .from('community_feedbacks')
+    .select('id', { count: 'exact', head: true });
+
+  if (!remainingError && (remainingCount ?? 0) > 0) {
+    throw new Error(
+      'Some feedback records could not be deleted from Supabase. Verify administrator DELETE permissions on community_feedbacks.'
+    );
+  }
+
+  const deletedRowIds = ((data ?? []) as Array<{ id: string }>).map((row) => row.id);
+  const baselineIds = INITIAL_COMMUNITY_FEEDBACKS.map((item) => item.id);
+  await recordDeletedBaselineFeedbackIds([...deletedRowIds, ...baselineIds]);
+
+  return deletedRowIds.length;
 }
 
 // Fetch the live singleton public site_stats snapshot
@@ -749,3 +854,48 @@ export async function fetchSiteStatsSnapshot(): Promise<SiteStatsSnapshot> {
     likesCount: Number(data?.likes_count ?? 0)
   };
 }
+
+// Fetch collected public.analytics_events rows within an optional date window (paginated for scale)
+export async function fetchUxAnalyticsEvents(params?: {
+  startIso?: string | null;
+  endIso?: string | null;
+  maxRows?: number;
+}): Promise<{ events: UxAnalyticsEventRow[]; tableMissing: boolean }> {
+  const pageSize = 1000;
+  const maxRows = params?.maxRows ?? 15000;
+  const allRows: UxAnalyticsEventRow[] = [];
+  let offset = 0;
+
+  while (offset < maxRows) {
+    let query = supabase
+      .from('analytics_events')
+      .select(
+        'id, visitor_id, session_id, event_type, page_path, resource_id, event_id, device_type, browser_family, metadata, created_at'
+      )
+      .order('created_at', { ascending: false })
+      .range(offset, offset + pageSize - 1);
+
+    if (params?.startIso) {
+      query = query.gte('created_at', params.startIso);
+    }
+    if (params?.endIso) {
+      query = query.lte('created_at', params.endIso);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingTableError(error)) {
+        return { events: [], tableMissing: true };
+      }
+      throw error;
+    }
+
+    const rows = (data ?? []) as UxAnalyticsEventRow[];
+    allRows.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return { events: allRows, tableMissing: false };
+}
+

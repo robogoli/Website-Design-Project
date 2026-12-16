@@ -2,12 +2,17 @@
 import { useState, useEffect, useCallback } from 'react';
 // Import domain interface definition for public community feedback submissions
 import { UserFeedback } from '../types';
-// Import static verified baseline community notes
-import { INITIAL_COMMUNITY_FEEDBACKS } from '../data/mockData';
 // Import the shared Supabase client for cloud storage and live subscription updates
 import { supabase } from '../utils/supabase';
 // Import the shared visitor session helper so feedback likes reuse the same anonymous ID
 import { getVisitorSession } from '../utils/getVisitorSession';
+// Import pure Supabase-authoritative resolution and row mapping helpers
+import {
+  FeedbackRow,
+  isTestFeedback,
+  mapFeedbackRow,
+  resolveFeedbackLoadResult
+} from '../utils/feedbackSync';
 
 // TypeScript interface defining the payload structure for real-time community note toast alerts
 export interface NewNoteNotification {
@@ -18,83 +23,23 @@ export interface NewNoteNotification {
   submittedAt: string;
 }
 
-// Set of legacy test submission IDs filtered out from display
-const TEST_NOTE_IDS = new Set([
-  'fb-1794518855456',
-  'fb-1794519132887',
-  'fb-1794519259135',
-  'fb-1794518713218'
-]);
-
-// Shape of a row stored in the Supabase community_feedbacks PostgreSQL table
-interface FeedbackRow {
-  // Primary unique feedback record ID
-  id: string;
-  // Display name stored in PostgreSQL
-  user_name: string;
-  // Optional organization name referenced by the note
-  resource_name?: string | null;
-  // Selected feedback topic category
-  category: UserFeedback['category'];
-  // Experience rating tag
-  rating: UserFeedback['rating'];
-  // Submitted neighbor note text
-  message: string;
-  // True when author chose anonymous attribution
-  is_anonymous?: boolean;
-  // Human-readable date label recorded at submit time
-  submitted_at: string;
-  // Moderation workflow badge
-  status: UserFeedback['status'];
-  // Aggregate helpful vote count
-  likes_count?: number | null;
-}
-
-// Convert a snake_case Supabase table row into a camelCase UserFeedback object
-function mapFeedbackRow(item: FeedbackRow): UserFeedback {
-  return {
-    id: item.id,
-    userName: item.user_name,
-    // Omit null resource names so optional checks behave consistently
-    resourceName: item.resource_name || undefined,
-    category: item.category,
-    rating: item.rating,
-    message: item.message,
-    isAnonymous: item.is_anonymous,
-    submittedAt: item.submitted_at,
-    status: item.status,
-    // Default null like counts cleanly to zero
-    likesCount: item.likes_count ?? 0
-  };
-}
-
-// Helper function to detect and filter test submissions from being shown on the live community board
-function isTestFeedback(item: { id?: string; message?: string }): boolean {
-  // If the ID matches a known test entry, exclude it
-  if (item.id && TEST_NOTE_IDS.has(item.id)) return true;
-  // If there is no message content, do not classify as test
-  if (!item.message) return false;
-  // Convert message text to lowercase for case-insensitive keyword filtering
-  const m = item.message.toLowerCase();
-  // Filter out known placeholder text from earlier development rounds
-  return (
-    m.includes('chipotle') ||
-    m === 'very good!' ||
-    m === 'very nice and very good'
-  );
-}
-
 // Custom hook managing community notes, Supabase cloud synchronization, and live alerts
 export function useFeedback() {
   // Start empty so deleted cloud notes never flash before Supabase responds
   const [feedbacks, setFeedbacks] = useState<UserFeedback[]>([]);
-  
+  // Track initial load completion
+  const [isLoading, setIsLoading] = useState(true);
+  // True ONLY when the Supabase query genuinely fails and sample fallback notes are shown
+  const [isFallbackData, setIsFallbackData] = useState(false);
+  // Optional error message surfaced when Supabase fetch fails
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   // State dictionary tracking which notes the current visitor has upvoted
   const [likedFeedbacks, setLikedFeedbacks] = useState<Record<string, boolean>>({});
-  
+
   // State for filtering notes by author visibility: 'all', 'public', or 'anonymous'
   const [filterType, setFilterType] = useState<'all' | 'public' | 'anonymous'>('all');
-  
+
   // State storing the most recent incoming community note for displaying a real-time toast banner
   const [recentNotification, setRecentNotification] = useState<NewNoteNotification | null>(null);
 
@@ -102,6 +47,47 @@ export function useFeedback() {
   useEffect(() => {
     // Flag preventing state updates if component unmounts while request is in-flight
     let active = true;
+
+    // Fetch authoritative community feedback rows directly from Supabase
+    async function loadAuthoritativeFeedback() {
+      try {
+        const { data, error } = await supabase
+          .from('community_feedbacks')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!active) return;
+
+        const resolved = resolveFeedbackLoadResult({
+          data: (data as FeedbackRow[] | null) ?? null,
+          error
+        });
+
+        if (resolved.isFallbackData && error) {
+          console.error('Error loading community feedback:', error);
+        }
+
+        setFeedbacks(resolved.feedbacks);
+        setIsFallbackData(resolved.isFallbackData);
+        setLoadError(resolved.loadError);
+      } catch (err) {
+        if (!active) return;
+        const message =
+          err instanceof Error ? err.message : 'Unable to load community feedback from Supabase.';
+        console.error('Unexpected error loading community feedback:', err);
+        const resolved = resolveFeedbackLoadResult({
+          data: null,
+          error: { message }
+        });
+        setFeedbacks(resolved.feedbacks);
+        setIsFallbackData(resolved.isFallbackData);
+        setLoadError(resolved.loadError);
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
 
     // Asynchronous loader initializing the shared visitor session, user likes, and feedback records
     async function initialize() {
@@ -133,27 +119,7 @@ export function useFeedback() {
         console.error('Anonymous sign-in or likes loading error:', error);
       }
 
-      // Fetch all community feedback records ordered with newest submissions first
-      const { data, error } = await supabase
-        .from('community_feedbacks')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      // Process and format the database rows if query was successful
-      if (!error && data && active) {
-        // Filter out any historical test submissions
-        const liveFeedbacks = (data as FeedbackRow[]).filter(
-          item => !isTestFeedback({ id: item.id, message: item.message })
-        );
-        // Map database column names (snake_case) to application types (camelCase)
-        const formatted: UserFeedback[] = liveFeedbacks.map(mapFeedbackRow);
-
-        // Use Supabase as the source of truth for community feedback
-        setFeedbacks(formatted);
-      } else if (error && active) {
-        console.error('Error loading community feedback:', error);
-        setFeedbacks(INITIAL_COMMUNITY_FEEDBACKS);
-      }
+      await loadAuthoritativeFeedback();
     }
 
     // Execute the initial data loading
@@ -180,6 +146,8 @@ export function useFeedback() {
             if (prev.some(f => f.id === incomingNote.id)) return prev;
             return [incomingNote, ...prev];
           });
+          setIsFallbackData(false);
+          setLoadError(null);
 
           // Trigger live toast alert on user's screen notifying them of the new note
           setRecentNotification({
@@ -211,7 +179,11 @@ export function useFeedback() {
         { event: 'DELETE', schema: 'public', table: 'community_feedbacks' },
         (payload) => {
           const deletedId = (payload.old as { id?: string } | null)?.id;
-          if (!deletedId) return;
+          if (!deletedId) {
+            // Re-sync directly from Supabase if the DELETE payload omitted the primary key
+            void loadAuthoritativeFeedback();
+            return;
+          }
 
           // Immediately remove deleted feedback from the public board
           setFeedbacks(prev =>
@@ -361,6 +333,12 @@ export function useFeedback() {
     feedbacks: filteredFeedbacks,
     // Total count of all loaded feedbacks
     allFeedbacksCount: feedbacks.length,
+    // True while initial Supabase fetch is in progress
+    isLoading,
+    // True only when Supabase query failed and sample fallback data is shown
+    isFallbackData,
+    // Error details when fallback mode is active
+    loadError,
     // Real-time toast notification payload
     recentNotification,
     // Action to close toast banner

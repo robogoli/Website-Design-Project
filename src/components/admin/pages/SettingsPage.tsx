@@ -16,6 +16,7 @@ interface SettingsPageProps {
   resourcesCount: number;
   eventsCount: number;
   onImportBaselineData: () => Promise<void>;
+  onImportBaselineFeedback?: () => Promise<{ importedCount: number; skippedDeletedCount: number }>;
   onLogout: () => void;
 }
 
@@ -30,25 +31,48 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   resourcesCount,
   eventsCount,
   onImportBaselineData,
+  onImportBaselineFeedback,
   onLogout
 }) => {
   const [isImporting, setIsImporting] = useState(false);
+  const [isImportingFeedback, setIsImportingFeedback] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
 
-  // Trigger safe baseline mockData migration into Supabase tables
+  // Trigger safe baseline mockData migration into Supabase directory & event tables ONLY
   const handleRunImport = async () => {
     setIsImporting(true);
     setStatusMessage('');
     try {
       await onImportBaselineData();
-      setStatusMessage('Baseline resources, events, and feedback were synchronized to Supabase successfully.');
+      setStatusMessage(
+        'Baseline resources and events were synchronized to Supabase successfully. Community feedback was left unchanged.'
+      );
     } catch (err) {
       setStatusMessage(
         err instanceof Error ? err.message : 'Unable to import baseline data right now.'
       );
     } finally {
       setIsImporting(false);
+    }
+  };
+
+  // Explicit, intentional import of non-deleted baseline feedback only
+  const handleRunFeedbackImport = async () => {
+    if (!onImportBaselineFeedback) return;
+    setIsImportingFeedback(true);
+    setStatusMessage('');
+    try {
+      const result = await onImportBaselineFeedback();
+      setStatusMessage(
+        `Baseline feedback check complete: ${result.importedCount} non-deleted note(s) imported, ${result.skippedDeletedCount} previously deleted note(s) skipped.`
+      );
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error ? err.message : 'Unable to import baseline feedback right now.'
+      );
+    } finally {
+      setIsImportingFeedback(false);
     }
   };
 
@@ -139,6 +163,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <option value="notes">Internal Notes</option>
               <option value="feedback">Feedback</option>
               <option value="analytics">Analytics</option>
+              <option value="ux-analytics">User Experience Analytics</option>
             </select>
           </div>
 
@@ -228,6 +253,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {schemaStatus?.activityTableReady ? 'Ready' : 'Migration Needed'}
             </dd>
           </div>
+          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
+            <dt className="font-mono text-xs text-stone-700">analytics_events</dt>
+            <dd className="text-xs font-semibold text-stone-900">
+              {schemaStatus?.analyticsTableReady ? 'Ready' : 'Migration Needed'}
+            </dd>
+          </div>
+          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
+            <dt className="font-mono text-xs text-stone-700">deleted_baseline_feedbacks</dt>
+            <dd className="text-xs font-semibold text-stone-900">
+              {schemaStatus?.feedbackTrackingTableReady ? 'Ready' : 'Migration Needed'}
+            </dd>
+          </div>
         </dl>
 
         {statusMessage && (
@@ -236,18 +273,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </p>
         )}
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-stone-100">
-          <p className="text-xs text-stone-500">
-            Syncs all verified baseline resources and events from the static directory into Supabase without overwriting newer custom IDs.
-          </p>
-          <button
-            type="button"
-            disabled={isImporting || !schemaStatus?.resourcesTableReady || !schemaStatus?.eventsTableReady}
-            onClick={handleRunImport}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
-          >
-            {isImporting ? 'Importing Baseline Data...' : 'Import Baseline Directory & Events'}
-          </button>
+        <div className="space-y-3 pt-2 border-t border-stone-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-stone-500">
+              Syncs all verified baseline resources and events from the static directory into Supabase without touching community feedback or overwriting newer custom IDs.
+            </p>
+            <button
+              type="button"
+              disabled={isImporting || !schemaStatus?.resourcesTableReady || !schemaStatus?.eventsTableReady}
+              onClick={handleRunImport}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              {isImporting ? 'Importing Baseline Data...' : 'Import Baseline Directory & Events'}
+            </button>
+          </div>
+
+          {onImportBaselineFeedback && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-stone-100">
+              <p className="text-xs text-stone-500">
+                Optional: Import starter baseline neighbor notes that have not been previously deleted. Deleted baseline feedback stays permanently excluded.
+              </p>
+              <button
+                type="button"
+                disabled={isImportingFeedback}
+                onClick={handleRunFeedbackImport}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-50 text-stone-800 text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+              >
+                {isImportingFeedback ? 'Checking Baseline Notes...' : 'Import Non-Deleted Baseline Notes'}
+              </button>
+            </div>
+          )}
         </div>
       </section>
     </div>

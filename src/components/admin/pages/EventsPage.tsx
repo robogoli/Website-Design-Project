@@ -5,6 +5,7 @@ import { Plus, Search, Calendar, Table as TableIcon, UploadCloud, AlertTriangle,
 // Import AdminEventRecord interface and Event Manager subcomponents
 import type { AdminEventRecord } from '../../../types/admin';
 import { formatVerificationStamp } from '../../../utils/adminApi';
+import { scoreEventMatch } from '../../../utils/resourceSearch';
 import { EventTable, isPastEventDate } from '../events/EventTable';
 import { EventForm } from '../events/EventForm';
 import { EventCalendar } from '../events/EventCalendar';
@@ -48,10 +49,10 @@ export const EventsPage: React.FC<EventsPageProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Apply search, timeline, verification, and publication filters
+  // Apply timeline, verification, publication, and relevance-scored search filters
   const filteredEvents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return events.filter((evt) => {
+    const q = searchQuery.trim();
+    const baseFiltered = events.filter((evt) => {
       const isPast = isPastEventDate(evt.date);
       if (timeFilter === 'upcoming' && isPast) return false;
       if (timeFilter === 'past' && !isPast) return false;
@@ -59,13 +60,19 @@ export const EventsPage: React.FC<EventsPageProps> = ({
       if (verificationFilter === 'unverified' && evt.isVerified) return false;
       if (pubFilter === 'published' && !evt.published) return false;
       if (pubFilter === 'unpublished' && evt.published) return false;
-      if (!q) return true;
-      return (
-        evt.title.toLowerCase().includes(q) ||
-        evt.organizer.toLowerCase().includes(q) ||
-        evt.location.toLowerCase().includes(q)
-      );
+      return true;
     });
+
+    if (!q) return baseFiltered;
+
+    return baseFiltered
+      .map((evt) => ({ evt, score: scoreEventMatch(evt, q) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => {
+        const scoreDiff = b.score - a.score;
+        return scoreDiff !== 0 ? scoreDiff : a.evt.title.localeCompare(b.evt.title);
+      })
+      .map((entry) => entry.evt);
   }, [events, searchQuery, timeFilter, verificationFilter, pubFilter]);
 
   const handleCloseForm = () => {

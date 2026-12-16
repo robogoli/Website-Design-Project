@@ -9,6 +9,7 @@ export type AdminTabKey =
   | 'notes'
   | 'feedback'
   | 'analytics'
+  | 'ux-analytics'
   | 'activity'
   | 'settings';
 
@@ -128,6 +129,10 @@ export interface AdminSchemaStatus {
   notesTableReady: boolean;
   // True if public.admin_activity_logs exists in Supabase
   activityTableReady: boolean;
+  // True if public.analytics_events exists in Supabase
+  analyticsTableReady?: boolean;
+  // True if public.deleted_baseline_feedbacks exists in Supabase
+  feedbackTrackingTableReady?: boolean;
 }
 
 // Local administrator UI preferences stored safely in localStorage (non-sensitive only)

@@ -1,7 +1,7 @@
-// Import React, useEffect, and useState hooks for managing event loading and filters
-import React, { useEffect, useState } from 'react';
-// Import Lucide icons representing venue, calling, refreshments, childcare, dates, registration, and verification
-import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck, ShieldAlert, ExternalLink } from 'lucide-react';
+// Import React, useEffect, useMemo, useRef, and useState hooks for managing event loading, search, and filters
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+// Import Lucide icons representing venue, calling, refreshments, childcare, dates, registration, search, and verification
+import { MapPin, PhoneCall, Coffee, Baby, Calendar, ShieldCheck, ShieldAlert, ExternalLink, Search, X, Clock, Users } from 'lucide-react';
 // Import Forsyth County district and civic category union types for typed filtering
 import { CategoryType, DistrictType } from '../types';
 import type { AdminEventRecord } from '../types/admin';
@@ -10,6 +10,12 @@ import { CATEGORIES, CATEGORY_LABELS, COMMUNITY_EVENTS } from '../data/mockData'
 // Import Supabase client and published events fetcher
 import { supabase } from '../utils/supabase';
 import { fetchPublishedEvents } from '../utils/adminApi';
+// Import unified relevance scorer and typo autocorrect helper
+import { autocorrectQuery, scoreEventMatch } from '../utils/resourceSearch';
+// Import accessible focus-trap hook for event details dialog
+import { useFocusTrap } from '../hooks/useFocusTrap';
+// Import privacy-safe UX analytics tracker
+import { uxAnalytics } from '../utils/uxAnalytics';
 
 // Props interface providing a callback to launch the safe dialing modal
 interface EventsSectionProps {
@@ -73,7 +79,7 @@ function getEventRecencyBadge(dateStr: string): { label: string; style: string; 
   };
 }
 
-// Section view displaying published Forsyth County community gatherings filterable by district, category, and recency
+// Section view displaying published Forsyth County community gatherings filterable by search, district, category, and recency
 export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   // Live events list starting with baseline COMMUNITY_EVENTS until Supabase published events hydrate
   const [eventsList, setEventsList] = useState<AdminEventRecord[]>(() =>
@@ -123,12 +129,39 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     };
   }, []);
 
+  // Keyword search query filtering community events by title, organizer, description, category, or venue
+  const [searchQuery, setSearchQuery] = useState('');
+  // Optional literal query string for which the visitor dismissed autocorrection
+  const [bypassedLiteralQuery, setBypassedLiteralQuery] = useState<string | null>(null);
   // Currently selected county district filter ('all' displays every event)
   const [selectedDistrict, setSelectedDistrict] = useState<DistrictType | 'all'>('all');
   // Currently selected civic category filter ('all' displays every category)
   const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'all'>('all');
   // Toggle hiding past events when viewing upcoming gatherings
   const [upcomingOnly, setUpcomingOnly] = useState(true);
+  // Active event inspected in the Event Details dialog
+  const [activeEvent, setActiveEvent] = useState<AdminEventRecord | null>(null);
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(activeEvent));
+  const lastTrackedEventSearchRef = useRef('');
+
+  useEffect(() => {
+    if (!activeEvent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveEvent(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeEvent]);
+
+  const autocorrectResult = useMemo(() => autocorrectQuery(searchQuery), [searchQuery]);
+  const isAutocorrectBypassed =
+    bypassedLiteralQuery !== null && bypassedLiteralQuery === searchQuery;
+  const effectiveSearchQuery =
+    autocorrectResult.wasCorrected && !isAutocorrectBypassed
+      ? autocorrectResult.correctedQuery
+      : searchQuery;
 
   // Ordered list of Forsyth County district options for filter buttons
   const districts: Array<DistrictType | 'all'> = [
@@ -140,9 +173,10 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     'West Forsyth'
   ];
 
-  // Filter events matching district, category, and recency, sorted chronologically nearest to farthest
-  const filteredEvents = eventsList
-    .filter((evt) => {
+  // Filter events matching district, category, recency, and search query, sorted by relevance when searching or chronologically otherwise
+  const filteredEvents = useMemo(() => {
+    const q = effectiveSearchQuery.trim();
+    const base = eventsList.filter((evt) => {
       if (selectedDistrict !== 'all' && evt.district !== selectedDistrict) {
         return false;
       }
@@ -154,18 +188,75 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
         if (badge?.isPast) return false;
       }
       return true;
-    })
-    .sort((a, b) => {
-      // Order chronologically from most recent (nearest) date down to farthest away date
+    });
+
+    const compareChronological = (a: AdminEventRecord, b: AdminEventRecord) => {
       const timeA = parseEventDate(a.date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
       const timeB = parseEventDate(b.date)?.getTime() ?? Number.MAX_SAFE_INTEGER;
       if (timeA !== timeB) return timeA - timeB;
       return parseEventStartMinutes(a.time) - parseEventStartMinutes(b.time);
+    };
+
+    if (!q) {
+      return [...base].sort(compareChronological);
+    }
+
+    return base
+      .map((evt) => ({ evt, score: scoreEventMatch(evt, q) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => {
+        const scoreDiff = b.score - a.score;
+        if (scoreDiff !== 0) return scoreDiff;
+        return compareChronological(a.evt, b.evt);
+      })
+      .map((entry) => entry.evt);
+  }, [eventsList, effectiveSearchQuery, selectedDistrict, selectedCategory, upcomingOnly]);
+
+  // Debounced search analytics for community events
+  useEffect(() => {
+    const trimmed = effectiveSearchQuery.trim();
+    if (trimmed.length < 2) {
+      lastTrackedEventSearchRef.current = '';
+      return;
+    }
+    const sig = `${trimmed.toLowerCase()}|${filteredEvents.length}`;
+    if (lastTrackedEventSearchRef.current === sig) return;
+    lastTrackedEventSearchRef.current = sig;
+
+    uxAnalytics.scheduleSearchTrack({
+      query: trimmed,
+      scope: 'events',
+      resultsCount: filteredEvents.length,
+      wasAutocorrected: autocorrectResult.wasCorrected && !isAutocorrectBypassed,
+      pagePath: '/events'
     });
+  }, [effectiveSearchQuery, filteredEvents.length, autocorrectResult.wasCorrected, isAutocorrectBypassed]);
+
+  const handleOpenEvent = (
+    evt: AdminEventRecord,
+    index: number,
+    source: 'events_list' | 'search' | 'call' | 'register',
+    openModal = false
+  ) => {
+    const query = effectiveSearchQuery.trim();
+    const resolvedSource = query && (source === 'events_list' || openModal) ? 'search' : source;
+    uxAnalytics.trackEventOpen({
+      eventId: evt.id,
+      title: evt.title,
+      category: CATEGORY_LABELS[evt.category] || evt.category,
+      pagePath: '/events',
+      source: resolvedSource,
+      searchQuery: query || undefined,
+      resultPosition: query ? index + 1 : undefined
+    });
+    if (openModal) {
+      setActiveEvent(evt);
+    }
+  };
 
   return (
     <div className="civic-container space-y-6">
-      {/* Page header introducing local gatherings and rendering district filter chips */}
+      {/* Page header introducing local gatherings and rendering search, category, and district filters */}
       <header>
         <div className="flex items-center gap-2 text-amber-800 text-xs font-mono uppercase font-bold tracking-wider mb-1">
           <Calendar className="w-4 h-4" />
@@ -178,8 +269,58 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
           Upcoming community drives, food box distributions, and family nights around Cumming and Forsyth County. Every listed event has had its schedule and contact details independently verified with the organizer.
         </p>
 
-        {/* Responsive category & district filters: dropdowns on mobile, pills + category select on md+ screens */}
+        {/* Responsive search input + category & district filters */}
         <div className="space-y-3 pt-2">
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+              <label htmlFor="events-search-input" className="sr-only">
+                Search community events
+              </label>
+              <input
+                id="events-search-input"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search events by topic, organizer, or location (e.g., food pantry, tax clinic, car care)..."
+                className="w-full pl-10 pr-10 py-2.5 text-sm bg-white border border-stone-200 rounded-xl text-stone-900 placeholder:text-stone-400 shadow-2xs focus:outline-none focus:border-amber-800 focus:ring-2 focus:ring-amber-500/20"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setBypassedLiteralQuery(null);
+                  }}
+                  aria-label="Clear event search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-700 rounded-full cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {autocorrectResult.wasCorrected && !isAutocorrectBypassed && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center justify-between gap-2 flex-wrap text-xs bg-amber-50 text-amber-950 border border-amber-200 rounded-xl px-3.5 py-2"
+              >
+                <span>
+                  Showing events matching{' '}
+                  <strong className="font-bold">&ldquo;{autocorrectResult.correctedQuery}&rdquo;</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBypassedLiteralQuery(searchQuery)}
+                  className="font-semibold text-amber-900 hover:text-stone-900 underline cursor-pointer"
+                >
+                  Search &ldquo;{searchQuery.trim()}&rdquo; instead
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Compact category & district dropdowns shown on smaller screens */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 md:hidden">
             <div>
@@ -233,7 +374,14 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 <button
                   key={dist}
                   type="button"
-                  onClick={() => setSelectedDistrict(dist)}
+                  onClick={() => {
+                    setSelectedDistrict(dist);
+                    uxAnalytics.trackClick({
+                      label: `Event district: ${dist === 'all' ? 'All' : dist}`,
+                      targetType: 'event_district_filter',
+                      pagePath: '/events'
+                    });
+                  }}
                   className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                     selectedDistrict === dist
                       ? 'bg-amber-800 text-white font-semibold shadow-2xs'
@@ -254,7 +402,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 <select
                   id="events-desktop-category"
                   value={selectedCategory}
-                  onChange={(e) => setSelectedCategory(e.target.value as CategoryType | 'all')}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as CategoryType | 'all';
+                    setSelectedCategory(nextCat);
+                    uxAnalytics.trackClick({
+                      label: `Event category: ${nextCat}`,
+                      targetType: 'event_category_filter',
+                      pagePath: '/events'
+                    });
+                  }}
                   className="form-control py-1.5 text-xs font-semibold bg-white"
                 >
                   {CATEGORIES.map((cat) => {
@@ -273,7 +429,14 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
 
               <button
                 type="button"
-                onClick={() => setUpcomingOnly(prev => !prev)}
+                onClick={() => {
+                  setUpcomingOnly(prev => !prev);
+                  uxAnalytics.trackClick({
+                    label: upcomingOnly ? 'Show All Dates' : 'Show Upcoming Only',
+                    targetType: 'event_recency_toggle',
+                    pagePath: '/events'
+                  });
+                }}
                 className={`px-3 py-1.5 sm:py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
                   upcomingOnly
                     ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
@@ -283,7 +446,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 {upcomingOnly ? 'Showing Upcoming & Today' : 'Showing All Dates'}
               </button>
 
-              <span className="text-xs font-mono text-stone-500">
+              <span className="text-xs font-mono text-stone-500 tabular-nums">
                 {filteredEvents.length} {filteredEvents.length === 1 ? 'event' : 'events'}
               </span>
             </div>
@@ -293,7 +456,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
 
       {/* Vertical stack of matching community event cards */}
       <div className="space-y-4">
-        {filteredEvents.map((evt) => {
+        {filteredEvents.map((evt, evtIndex) => {
           // Determine calendar recency pill relative to the visitor's current date
           const recencyBadge = getEventRecencyBadge(evt.date);
           return (
@@ -368,13 +531,30 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 </address>
               </div>
 
-              {/* Organizer call and optional registration action buttons */}
+              {/* Event details, organizer call, and optional registration action buttons */}
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleOpenEvent(evt, evtIndex, 'events_list', true)}
+                  aria-haspopup="dialog"
+                  className="btn btn-outline text-xs whitespace-nowrap cursor-pointer"
+                >
+                  More details
+                </button>
                 {evt.registrationLink && /^https?:\/\//i.test(evt.registrationLink) && (
                   <a
                     href={evt.registrationLink}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() => {
+                      uxAnalytics.trackClick({
+                        label: `Register: ${evt.title}`,
+                        targetType: 'event_register',
+                        pagePath: '/events',
+                        eventId: evt.id
+                      });
+                      handleOpenEvent(evt, evtIndex, 'register', false);
+                    }}
                     className="btn btn-outline text-xs whitespace-nowrap inline-flex items-center gap-1.5"
                   >
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -386,6 +566,13 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                   onClick={(e) => {
                     // Prevent direct navigation so the user gets clipboard copy + confirmation modal
                     e.preventDefault();
+                    uxAnalytics.trackClick({
+                      label: `Call organizer: ${evt.title}`,
+                      targetType: 'event_call',
+                      pagePath: '/events',
+                      eventId: evt.id
+                    });
+                    handleOpenEvent(evt, evtIndex, 'call', false);
                     onCall(evt.contactPhone, evt.title);
                   }}
                   className="btn btn-primary text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
@@ -408,6 +595,8 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
             <button
               type="button"
               onClick={() => {
+                setSearchQuery('');
+                setBypassedLiteralQuery(null);
                 setSelectedDistrict('all');
                 setSelectedCategory('all');
               }}
@@ -418,6 +607,136 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
           </div>
         )}
       </div>
+
+      {/* Event Details Modal */}
+      {activeEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="active-event-modal-title"
+          className="modal-overlay"
+          onClick={() => setActiveEvent(null)}
+        >
+          <div
+            ref={dialogRef}
+            className="modal-dialog space-y-4 max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setActiveEvent(null)}
+              className="modal-close"
+              aria-label="Close event dialog"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="resource-category-tag">
+                  {CATEGORY_LABELS[activeEvent.category] || activeEvent.category}
+                </span>
+                <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
+                  {activeEvent.district}
+                </span>
+                {activeEvent.isVerified !== false ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                    {activeEvent.verificationDate || 'Verified Event'}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
+                    Unverified · Pending Review
+                  </span>
+                )}
+              </div>
+
+              <h2 id="active-event-modal-title" className="text-xl font-bold font-serif text-stone-900">
+                {activeEvent.title}
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+                {activeEvent.description}
+              </p>
+            </div>
+
+            <div className="bg-stone-50 p-3.5 rounded-xl border border-stone-200 space-y-2 text-xs text-stone-800">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-amber-800 shrink-0" aria-hidden="true" />
+                <span className="font-semibold">{activeEvent.date}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-stone-500 shrink-0" aria-hidden="true" />
+                <span>{activeEvent.time}</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <MapPin className="w-4 h-4 text-stone-500 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{activeEvent.location}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-stone-500 shrink-0" aria-hidden="true" />
+                <span>Organized by {activeEvent.organizer}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <PhoneCall className="w-4 h-4 text-stone-500 shrink-0" aria-hidden="true" />
+                <span className="font-mono font-semibold">{activeEvent.contactPhone}</span>
+              </div>
+            </div>
+
+            {(activeEvent.freeRefreshments || activeEvent.childcareAvailable || (activeEvent.languages && activeEvent.languages.length > 0)) && (
+              <div className="flex flex-wrap gap-2 text-xs">
+                {activeEvent.freeRefreshments && (
+                  <span className="inline-flex items-center gap-1 text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 font-medium">
+                    <Coffee className="w-3.5 h-3.5" aria-hidden="true" /> Free Snacks &amp; Refreshments
+                  </span>
+                )}
+                {activeEvent.childcareAvailable && (
+                  <span className="inline-flex items-center gap-1 text-sky-800 bg-sky-50 px-2.5 py-1 rounded-lg border border-sky-200 font-medium">
+                    <Baby className="w-3.5 h-3.5" aria-hidden="true" /> Childcare On-Site
+                  </span>
+                )}
+                {activeEvent.languages && activeEvent.languages.length > 0 && (
+                  <span className="text-stone-700 bg-stone-100 px-2.5 py-1 rounded-lg border border-stone-200">
+                    Languages: {activeEvent.languages.join(', ')}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <footer className="pt-3 border-t border-stone-100 flex items-center justify-end gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setActiveEvent(null)}
+                className="btn btn-outline text-xs cursor-pointer"
+              >
+                Close
+              </button>
+              {activeEvent.registrationLink && /^https?:\/\//i.test(activeEvent.registrationLink) && (
+                <a
+                  href={activeEvent.registrationLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-outline text-xs inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Register</span>
+                </a>
+              )}
+              <a
+                href={`tel:${activeEvent.contactPhone.replace(/[^\d+]/g, '')}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onCall(activeEvent.contactPhone, activeEvent.title);
+                }}
+                className="btn btn-primary text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <PhoneCall className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Call {activeEvent.contactPhone}</span>
+              </a>
+            </footer>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

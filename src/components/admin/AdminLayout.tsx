@@ -8,6 +8,7 @@ import {
   StickyNote,
   MessageSquareHeart,
   BarChart3,
+  LineChart,
   History,
   Settings,
   LogOut,
@@ -31,6 +32,7 @@ const NAV_ITEMS: Array<{
   { id: 'notes', label: 'Internal Notes', icon: StickyNote },
   { id: 'feedback', label: 'Feedback', icon: MessageSquareHeart },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'ux-analytics', label: 'User Experience Analytics', icon: LineChart },
   { id: 'activity', label: 'Activity Log', icon: History },
   { id: 'settings', label: 'Settings', icon: Settings }
 ];
@@ -79,6 +81,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (!schemaStatus.eventsTableReady) missingTables.push('community_events');
     if (!schemaStatus.notesTableReady) missingTables.push('admin_notes');
     if (!schemaStatus.activityTableReady) missingTables.push('admin_activity_logs');
+    if (schemaStatus.analyticsTableReady === false) missingTables.push('analytics_events');
+    if (schemaStatus.feedbackTrackingTableReady === false) {
+      missingTables.push('deleted_baseline_feedbacks');
+    }
   }
 
   // Handle section navigation click and close mobile drawer automatically
@@ -109,7 +115,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               type="button"
               onClick={() => handleNavClick(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`w-full min-h-[42px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm transition-colors cursor-pointer whitespace-nowrap ${
+              className={`w-full min-h-[42px] px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
                 isActive
                   ? 'bg-amber-900 text-white font-semibold'
                   : 'text-stone-700 hover:bg-stone-100 hover:text-stone-950 font-medium'

@@ -356,22 +356,30 @@ function rankResources(
 ): ResourceItem[] {
   const inferred = inferMatchingCategories(query);
 
-  // Score every directory listing combining shared relevance scoring with explicit category boosts
-  const scored = directory.map(res => {
-    let score = scoreResourceMatch(res, query);
-    if (categoryFilter && res.category === categoryFilter) {
-      score += 35;
-    }
-    if (inferred.includes(res.category)) {
-      score += 15;
-    }
-    return { res, score };
-  });
+  // Score every directory listing; only apply category tie-breakers to listings that genuinely matched the query
+  const scored = directory
+    .map(res => {
+      const baseScore = scoreResourceMatch(res, query);
+      if (baseScore <= 0) {
+        return { res, score: 0 };
+      }
+      let score = baseScore;
+      if (categoryFilter && res.category === categoryFilter) {
+        score += 250;
+      }
+      if (inferred.includes(res.category)) {
+        score += 100;
+      }
+      return { res, score };
+    })
+    .filter(item => item.score > 0);
 
-  // Filter out low-relevance matches, sort descending, and de-duplicate
+  // Sort strictly descending by relevance score and de-duplicate
   return scored
-    .filter(item => item.score >= 12)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => {
+      const scoreDiff = b.score - a.score;
+      return scoreDiff !== 0 ? scoreDiff : a.res.name.localeCompare(b.res.name);
+    })
     .map(item => item.res)
     .filter(
       (resource, index, resources) =>

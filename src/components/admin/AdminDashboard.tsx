@@ -45,6 +45,7 @@ import { EventsPage } from './pages/EventsPage';
 import { NotesPage } from './pages/NotesPage';
 import { FeedbackPage } from './pages/FeedbackPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { UxAnalyticsPage } from './pages/UxAnalyticsPage';
 import { ActivityPage } from './pages/ActivityPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -511,26 +512,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
+  // Sync ONLY baseline directory resources and events into Supabase (never restores deleted feedback)
   const handleImportAllBaseline = async () => {
     const resCount = await importBaselineResources(adminUserId);
     const evtCount = await importBaselineEvents(adminUserId);
-    const feedbackCount = await importBaselineFeedback();
 
-    const [resData, evtData, fbData] = await Promise.all([
+    const [resData, evtData] = await Promise.all([
       fetchAdminResources(),
-      fetchAdminEvents(),
-      fetchAdminFeedback()
+      fetchAdminEvents()
     ]);
 
     setResources(resData.resources);
     setEvents(evtData.events);
+
+    void logAction({
+      action: 'Baseline Directory & Events Synced',
+      entityType: 'system',
+      details: `${resCount} resources and ${evtCount} events imported (community feedback untouched)`
+    });
+  };
+
+  // Explicit, intentional import of non-deleted baseline neighbor notes only
+  const handleImportBaselineFeedback = async () => {
+    const result = await importBaselineFeedback();
+    const fbData = await fetchAdminFeedback();
     setFeedbacks(fbData);
 
     void logAction({
-      action: 'Baseline Directory, Events & Feedback Synced',
-      entityType: 'system',
-      details: `${resCount} resources, ${evtCount} events, and ${feedbackCount} feedback notes imported`
+      action: 'Baseline Feedback Checked',
+      entityType: 'feedback',
+      details: `${result.importedCount} non-deleted baseline note(s) imported, ${result.skippedDeletedCount} previously deleted note(s) skipped`
     });
+
+    return result;
   };
 
   return (
@@ -631,6 +645,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         />
       )}
 
+      {activeTab === 'ux-analytics' && (
+        <UxAnalyticsPage
+          resources={resources}
+          events={events}
+          tableReady={Boolean(schemaStatus?.analyticsTableReady)}
+        />
+      )}
+
       {activeTab === 'activity' && (
         <ActivityPage
           logs={activityLogs}
@@ -654,6 +676,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           resourcesCount={resources.length}
           eventsCount={events.length}
           onImportBaselineData={handleImportAllBaseline}
+          onImportBaselineFeedback={handleImportBaselineFeedback}
           onLogout={onLogout}
         />
       )}

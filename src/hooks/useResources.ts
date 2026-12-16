@@ -161,26 +161,31 @@ export function useResources() {
       })
       .map(item => ({
         item,
-        // Score against every listing attribute, synonym, category alias, and typo tolerance when searching
+        // Score against listing fields, plural stems, tight typos, and curated synonyms
         score: q ? scoreResourceMatch(item, q) : 1
       }))
-      .filter(entry => !q || entry.score >= 10);
+      .filter(entry => !q || entry.score > 0);
 
-    // Sort by verification date when checked, or by search relevance score when typing a query
+    // Sort by verification date when checked, or strictly by relevance score when searching
     if (sortByRecent) {
       return [...scoredMatches]
         .sort((a, b) => {
           const dateDiff =
             parseVerificationTimestamp(b.item.verificationDate) -
             parseVerificationTimestamp(a.item.verificationDate);
-          return dateDiff !== 0 ? dateDiff : b.score - a.score;
+          if (dateDiff !== 0) return dateDiff;
+          const scoreDiff = b.score - a.score;
+          return scoreDiff !== 0 ? scoreDiff : a.item.name.localeCompare(b.item.name);
         })
         .map(entry => entry.item);
     }
 
     if (q) {
       return [...scoredMatches]
-        .sort((a, b) => b.score - a.score)
+        .sort((a, b) => {
+          const scoreDiff = b.score - a.score;
+          return scoreDiff !== 0 ? scoreDiff : a.item.name.localeCompare(b.item.name);
+        })
         .map(entry => entry.item);
     }
 

@@ -1,5 +1,5 @@
 // Import React core hooks, Suspense boundary, and lazy-loading utility
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 // Import vector icons from Lucide icon library for scroll controls, starring, and notification banners
 import { ArrowDown, ArrowUp, Bell, Star, X } from 'lucide-react';
 
@@ -13,12 +13,15 @@ import { useFeedback } from './hooks/useFeedback';
 import { useSiteStats } from './hooks/useSiteStats';
 // Import typo-recovery category suggestions helper
 import { suggestSearchCorrections } from './utils/resourceSearch';
+// Import privacy-safe UX & usability analytics engine
+import { uxAnalytics } from './utils/uxAnalytics';
 // Import shared Supabase client for auth session state listener
 import { supabase } from './utils/supabase';
 
-// Import layout navigation header and footer components
+// Import layout navigation header, footer, and optional usability micro-survey
 import { Navbar, TabKey } from './components/Navbar';
 import { Footer } from './components/Footer';
+import { UsabilitySurvey } from './components/UsabilitySurvey';
 // Import resource cards and modal details components
 import { ResourceCard } from './components/ResourceCard';
 import { ResourceDetails } from './components/ResourceDetails';
@@ -204,6 +207,9 @@ function PublicApp() {
   const {
     feedbacks,
     allFeedbacksCount,
+    isLoading: isFeedbackLoading,
+    isFallbackData: isFeedbackFallback,
+    loadError: feedbackLoadError,
     recentNotification,
     dismissNotification,
     filterType,
@@ -233,6 +239,67 @@ function PublicApp() {
       setActiveResourceId(null);
     }
   }, [activeResourceId, activeResource]);
+
+  // Initialize UX analytics session for public visitors (never active on /admin)
+  const hasMountedTabRef = useRef(false);
+  const lastTrackedSearchSigRef = useRef('');
+
+  useEffect(() => {
+    uxAnalytics.initBrowserSession('/resources');
+    return () => {
+      uxAnalytics.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    const pagePath = `/${currentTab}`;
+    if (!hasMountedTabRef.current) {
+      hasMountedTabRef.current = true;
+      return;
+    }
+    uxAnalytics.trackPageChange(pagePath);
+    uxAnalytics.runClientAccessibilityAudit(pagePath);
+    uxAnalytics.checkInternalLinks(pagePath);
+  }, [currentTab]);
+
+  // Debounced resource search telemetry
+  useEffect(() => {
+    if (currentTab !== 'resources') return;
+    const trimmed = effectiveSearchQuery.trim();
+    if (trimmed.length < 2) {
+      lastTrackedSearchSigRef.current = '';
+      return;
+    }
+    const sig = `${trimmed.toLowerCase()}|${filteredResources.length}`;
+    if (lastTrackedSearchSigRef.current === sig) return;
+    lastTrackedSearchSigRef.current = sig;
+
+    uxAnalytics.scheduleSearchTrack({
+      query: trimmed,
+      scope: 'resources',
+      resultsCount: filteredResources.length,
+      wasAutocorrected: autocorrectResult.wasCorrected && !isAutocorrectBypassed,
+      pagePath: '/resources'
+    });
+  }, [currentTab, effectiveSearchQuery, filteredResources.length, autocorrectResult.wasCorrected, isAutocorrectBypassed]);
+
+  const handleSelectResource = (
+    res: ResourceItem,
+    options?: { source?: 'directory' | 'starred' | 'search' | 'chatbot'; position?: number }
+  ) => {
+    const q = effectiveSearchQuery.trim();
+    const resolvedSource = options?.source ?? (q ? 'search' : 'directory');
+    uxAnalytics.trackResourceOpen({
+      resourceId: res.id,
+      title: res.name,
+      categoryLabel: res.categoryLabel,
+      pagePath: `/${currentTab}`,
+      source: resolvedSource,
+      searchQuery: q || undefined,
+      resultPosition: options?.position
+    });
+    setActiveResourceId(res.id);
+  };
 
   // Pre-filled resource name when transitioning from a listing directly to the feedback submission form
   const [feedbackPrefillResource, setFeedbackPrefillResource] = useState('');
@@ -416,18 +483,44 @@ function PublicApp() {
       {/* Global header navigation with crisis hotline quick-dial, greeting, view counter, and like button */}
       <Navbar
         currentTab={currentTab}
-        onSelectTab={setCurrentTab}
+        onSelectTab={(nextTab) => {
+          uxAnalytics.trackClick({
+            label: `Nav tab: ${nextTab}`,
+            targetType: 'nav_tab',
+            pagePath: `/${currentTab}`
+          });
+          setCurrentTab(nextTab);
+        }}
         userName={userName}
         onOpenNameModal={() => {
+          uxAnalytics.trackClick({
+            label: 'Open Greeting Name Modal',
+            targetType: 'header_action',
+            pagePath: `/${currentTab}`
+          });
           setTempName(userName);
           setShowWelcomeModal(true);
         }}
-        onCall={handleInitiateCall}
+        onCall={(phone, name) => {
+          uxAnalytics.trackClick({
+            label: `Call: ${name}`,
+            targetType: 'phone_call',
+            pagePath: `/${currentTab}`
+          });
+          handleInitiateCall(phone, name);
+        }}
         uniqueViews={uniqueViews}
         likesCount={likesCount}
         hasLiked={hasLiked}
         isUpdatingLike={isUpdatingLike}
-        onToggleSiteLike={toggleSiteLike}
+        onToggleSiteLike={() => {
+          uxAnalytics.trackClick({
+            label: hasLiked ? 'Unlike Site' : 'Like Site',
+            targetType: 'site_like',
+            pagePath: `/${currentTab}`
+          });
+          toggleSiteLike();
+        }}
       />
 
       {/* HTML5 datalist providing native autocomplete across all categories and verified listings */}
@@ -518,7 +611,14 @@ function PublicApp() {
                     <button
                       key={cat.id}
                       type="button"
-                      onClick={() => setSelectedCategory(cat.id)}
+                      onClick={() => {
+                        setSelectedCategory(cat.id);
+                        uxAnalytics.trackClick({
+                          label: `Category: ${cat.label}`,
+                          targetType: 'category_filter',
+                          pagePath: '/resources'
+                        });
+                      }}
                       className={`px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                         selectedCategory === cat.id
                           ? 'bg-amber-800 text-white font-semibold shadow-xs'
@@ -541,7 +641,14 @@ function PublicApp() {
                     <button
                       key={dist}
                       type="button"
-                      onClick={() => setSelectedDistrict(dist)}
+                      onClick={() => {
+                        setSelectedDistrict(dist);
+                        uxAnalytics.trackClick({
+                          label: `District: ${dist === 'all' ? 'All' : dist}`,
+                          targetType: 'district_filter',
+                          pagePath: '/resources'
+                        });
+                      }}
                       className={`px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer ${
                         selectedDistrict === dist
                           ? 'bg-stone-800 text-white font-semibold'
@@ -557,7 +664,14 @@ function PublicApp() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => setShowStarredOnly(prev => !prev)}
+                    onClick={() => {
+                      setShowStarredOnly(prev => !prev);
+                      uxAnalytics.trackClick({
+                        label: 'Toggle Starred Filter',
+                        targetType: 'starred_filter',
+                        pagePath: '/resources'
+                      });
+                    }}
                     aria-pressed={showStarredOnly}
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
                       showStarredOnly
@@ -593,7 +707,14 @@ function PublicApp() {
                   {isFiltered && (
                     <button
                       type="button"
-                      onClick={resetFilters}
+                      onClick={() => {
+                        uxAnalytics.trackClick({
+                          label: 'Reset Filters',
+                          targetType: 'reset_filters',
+                          pagePath: '/resources'
+                        });
+                        resetFilters();
+                      }}
                       className="text-xs text-amber-800 hover:text-amber-950 font-bold underline cursor-pointer"
                     >
                       Reset filters
@@ -621,11 +742,13 @@ function PublicApp() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {starredList.map((res) => (
+                  {starredList.map((res, idx) => (
                     <ResourceCard
                       key={`starred-${res.id}`}
                       resource={res}
-                      onSelect={(selected) => setActiveResourceId(selected.id)}
+                      onSelect={(selected) =>
+                        handleSelectResource(selected, { source: 'starred', position: idx + 1 })
+                      }
                       onCall={handleInitiateCall}
                       isStarred={true}
                       onToggleStar={toggleStarResource}
@@ -656,7 +779,14 @@ function PublicApp() {
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setSelectedCategory(cat.id)}
+                        onClick={() => {
+                          setSelectedCategory(cat.id);
+                          uxAnalytics.trackClick({
+                            label: `Browse tile: ${cat.label}`,
+                            targetType: 'category_tile',
+                            pagePath: '/resources'
+                          });
+                        }}
                         className="p-4 bg-white border border-stone-200 hover:border-amber-700/50 rounded-2xl text-left shadow-2xs hover:shadow-xs transition-all cursor-pointer group flex flex-col justify-between"
                       >
                         <div>
@@ -695,14 +825,32 @@ function PublicApp() {
                 {filteredResources.length > 0 ? (
                   // Grid of verified resource cards
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredResources.map((res) => (
+                    {filteredResources.map((res, idx) => (
                       <ResourceCard
                         key={res.id}
                         resource={res}
-                        onSelect={(selected) => setActiveResourceId(selected.id)}
-                        onCall={handleInitiateCall}
+                        onSelect={(selected) =>
+                          handleSelectResource(selected, { position: idx + 1 })
+                        }
+                        onCall={(phone, name) => {
+                          uxAnalytics.trackClick({
+                            label: `Call: ${name}`,
+                            targetType: 'resource_call',
+                            pagePath: '/resources',
+                            resourceId: res.id
+                          });
+                          handleInitiateCall(phone, name);
+                        }}
                         isStarred={!!starredResources[res.id]}
-                        onToggleStar={toggleStarResource}
+                        onToggleStar={(id) => {
+                          uxAnalytics.trackClick({
+                            label: `Star resource: ${res.name}`,
+                            targetType: 'resource_star',
+                            pagePath: '/resources',
+                            resourceId: id
+                          });
+                          toggleStarResource(id);
+                        }}
                       />
                     ))}
                   </div>
@@ -756,6 +904,9 @@ function PublicApp() {
             <CommunityVoices
               feedbacks={feedbacks}
               allCount={allFeedbacksCount}
+              isLoading={isFeedbackLoading}
+              isFallbackData={isFeedbackFallback}
+              loadError={feedbackLoadError}
               likedFeedbacks={likedFeedbacks}
               onToggleLike={toggleLike}
               onViewAll={() => setCurrentTab('feedback')}
@@ -780,6 +931,9 @@ function PublicApp() {
             <FeedbackSection
               feedbacks={feedbacks}
               allCount={allFeedbacksCount}
+              isLoading={isFeedbackLoading}
+              isFallbackData={isFeedbackFallback}
+              loadError={feedbackLoadError}
               filterType={filterType}
               onFilterChange={setFilterType}
               onSubmitFeedback={addFeedback}
@@ -790,6 +944,9 @@ function PublicApp() {
           </Suspense>
         )}
       </main>
+
+      {/* Optional non-blocking anonymous usability micro-survey */}
+      <UsabilitySurvey currentPage={`/${currentTab}`} />
 
       {/* Global accessible footer */}
       <Footer />
@@ -897,7 +1054,7 @@ function PublicApp() {
       {/* Interactive directory guide assistant connected to live published resources */}
       <CivicChatbot
         resources={allResources}
-        onSelectResource={(res) => setActiveResourceId(res.id)}
+        onSelectResource={(res) => handleSelectResource(res, { source: 'chatbot' })}
         onInitiateCall={handleInitiateCall}
         userName={userName}
         starredResources={starredResources}

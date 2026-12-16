@@ -24,6 +24,12 @@ interface FeedbackSectionProps {
   feedbacks: UserFeedback[];
   // Total number of published notes regardless of active filter
   allCount: number;
+  // True while initial Supabase fetch is running
+  isLoading?: boolean;
+  // True only when Supabase query failed and sample fallback data is shown
+  isFallbackData?: boolean;
+  // Optional query error message
+  loadError?: string | null;
   // Active feed filter tab ('all', 'public', or 'anonymous')
   filterType: 'all' | 'public' | 'anonymous';
   // Callback switching between feed filter tabs
@@ -42,6 +48,8 @@ interface FeedbackSectionProps {
 export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
   feedbacks,
   allCount,
+  isLoading = false,
+  isFallbackData = false,
   filterType,
   onFilterChange,
   onSubmitFeedback,
@@ -444,9 +452,25 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
               </span>
             </div>
 
+            {isFallbackData && (
+              <div
+                role="status"
+                className="p-3 bg-amber-100/90 border border-amber-300 rounded-xl text-xs text-amber-950 flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  <strong>Offline Preview Mode:</strong> Live community feedback could not be loaded from Supabase right now, so sample baseline notes are shown temporarily.
+                </span>
+              </div>
+            )}
+
             {/* Scrollable feed container displaying filtered community notes */}
             <div ref={feedRef} className="space-y-3.5 max-h-[780px] overflow-y-auto pr-1">
-              {feedbacks.length === 0 ? (
+              {isLoading ? (
+                <div className="text-center py-10 px-4 bg-stone-50 rounded-xl border border-stone-200 text-xs text-stone-500">
+                  Loading community neighbor notes...
+                </div>
+              ) : feedbacks.length === 0 ? (
                 <div className="text-center py-10 px-4 bg-stone-50 rounded-xl border border-dashed border-stone-200 text-xs text-stone-500">
                   No neighbor notes found in this filter yet.
                 </div>

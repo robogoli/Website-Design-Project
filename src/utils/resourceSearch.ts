@@ -1,14 +1,53 @@
-// Import directory resource types and category lookup labels for smart search ranking
-import { CategoryType, ResourceItem } from '../types';
-import { CATEGORIES, COMMUNITY_RESOURCES } from '../data/mockData';
+// Import directory resource, event, and category types for unified search ranking
+import { CategoryType, CommunityEvent, ResourceItem } from '../types';
+import { CATEGORIES, CATEGORY_LABELS, COMMUNITY_EVENTS, COMMUNITY_RESOURCES } from '../data/mockData';
 
-// Stopwords ignored when tokenizing multi-word user search queries
+// Stopwords ignored when tokenizing visitor search queries and conversational phrases
 const SEARCH_STOPWORDS = new Set([
   'a', 'an', 'the', 'for', 'and', 'or', 'in', 'on', 'at', 'to', 'of', 'with',
-  'near', 'me', 'my', 'find', 'get', 'help', 'need', 'looking', 'where', 'is', 'are'
+  'from', 'by', 'near', 'me', 'my', 'we', 'i', 'you', 'they', 'them', 'their',
+  'find', 'get', 'need', 'looking', 'where', 'when', 'who', 'what', 'which',
+  'how', 'is', 'are', 'was', 'were', 'be', 'do', 'does', 'did', 'can', 'could',
+  'would', 'should', 'have', 'has', 'had', 'if', 'there', 'here', 'this', 'that',
+  'these', 'those', 'any', 'some', 'about', 'around', 'please', 'tell', 'show'
 ]);
 
-// Map everyday search words and common misspellings directly to civic category IDs
+// Generic civic intent and geography modifiers that should not qualify an unrelated match alone
+const GENERIC_QUERY_MODIFIERS = new Set([
+  'assistance', 'help', 'aid', 'support', 'program', 'programs',
+  'service', 'services', 'resource', 'resources', 'center', 'centers',
+  'office', 'desk', 'agency', 'organization', 'organizations', 'info',
+  'information', 'local', 'community', 'public', 'neighbor', 'neighbors',
+  'free', 'low', 'cost', 'affordable', 'cheap', 'inexpensive', 'subsidized',
+  'forsyth', 'cumming', 'county', 'georgia', 'ga', 'north', 'south', 'east', 'west'
+]);
+
+// Primary category-browse stems that legitimately represent an entire category bucket
+const BROAD_CATEGORY_TERMS: Record<CategoryType, Set<string>> = {
+  all: new Set(),
+  food: new Set(['food']),
+  housing: new Set(['housing']),
+  healthcare: new Set(['health', 'healthcare', 'medical']),
+  schools: new Set(['school', 'education']),
+  repairs: new Set(['repair', 'maintenance']),
+  childcare: new Set(['childcare', 'daycare']),
+  sports: new Set(['sport', 'recreation']),
+  dining: new Set(['dining', 'restaurant', 'eatery']),
+  workforce: new Set(['workforce', 'employment', 'job']),
+  seniors: new Set(['senior', 'elderly']),
+  'youth-family': new Set(['youth', 'family']),
+  disability: new Set(['disability', 'disabled', 'accessibility']),
+  animals: new Set(['animal', 'pet']),
+  veterans: new Set(['veteran', 'military']),
+  transportation: new Set(['transportation', 'transit']),
+  legal: new Set(['legal']),
+  'legal-crisis': new Set(['legal', 'crisis']),
+  emergency: new Set(['emergency', 'disaster']),
+  recovery: new Set(['recovery']),
+  'tax-finance': new Set(['tax', 'financial', 'finance'])
+};
+
+// Map everyday search words and common misspellings to civic category IDs for suggestions/fallbacks
 const CATEGORY_ALIASES: Array<{ category: CategoryType; terms: string[] }> = [
   {
     category: 'dining',
@@ -54,7 +93,7 @@ const CATEGORY_ALIASES: Array<{ category: CategoryType; terms: string[] }> = [
     category: 'repairs',
     terms: [
       'repair', 'repairs', 'fix', 'auto', 'car', 'vehicle', 'mechanic', 'brake', 'brakes',
-      'engine', 'oil change', 'tire', 'plumbing', 'plumber', 'pipe', 'leak', 'hvac',
+      'oil change', 'tire', 'plumbing', 'plumber', 'pipe', 'leak', 'hvac',
       'air conditioning', 'ac', 'heater', 'furnace', 'roof', 'roofing', 'handyman', 'appliance',
       'electrical', 'electrician'
     ]
@@ -161,9 +200,9 @@ const CATEGORY_ALIASES: Array<{ category: CategoryType; terms: string[] }> = [
   }
 ];
 
-// Keyword synonym expansions helping everyday terms match official directory wording
+// Tightly scoped synonym expansions ensuring everyday terms do not create unrelated matches
 const WORD_SYNONYMS: Record<string, string[]> = {
-  cheap: ['affordable', 'free', 'sliding scale', 'subsidized', 'low-cost'],
+  cheap: ['affordable', 'free', 'sliding scale', 'subsidized', 'low cost'],
   inexpensive: ['affordable', 'free', 'sliding scale', 'subsidized'],
   affordable: ['free', 'sliding scale', 'subsidized', 'cheap'],
   free: ['no cost', 'complimentary', 'sliding scale'],
@@ -172,31 +211,51 @@ const WORD_SYNONYMS: Record<string, string[]> = {
   kids: ['children', 'youth', 'child', 'childcare', 'pediatric'],
   kid: ['child', 'youth', 'children', 'childcare'],
   children: ['youth', 'kids', 'child', 'pediatric', 'family'],
-  car: ['auto', 'automotive', 'vehicle', 'brake', 'engine'],
-  mechanic: ['auto', 'repair', 'brake', 'engine', 'diagnostic'],
+  car: ['auto', 'automotive', 'vehicle'],
+  auto: ['car', 'automotive', 'vehicle'],
+  vehicle: ['auto', 'automotive', 'car'],
+  mechanic: ['auto', 'automotive', 'brake', 'transmission', 'diagnostic'],
+  appliance: ['appliances', 'refrigerator', 'dishwasher'],
+  appliances: ['appliance', 'refrigerator', 'dishwasher'],
   tooth: ['dental', 'dentist', 'oral'],
   teeth: ['dental', 'dentist', 'oral'],
   dentist: ['dental', 'teeth', 'oral'],
   doctor: ['clinic', 'medical', 'health', 'physician'],
   medicine: ['prescription', 'pharmacy', 'medication', 'rx'],
-  bill: ['utility', 'electric', 'water', 'assistance', 'liheap'],
-  bills: ['utilities', 'electric', 'water', 'assistance', 'liheap'],
+  bill: ['utility', 'utilities', 'electric', 'water', 'liheap'],
+  bills: ['utility', 'utilities', 'electric', 'water', 'liheap'],
   eat: ['food', 'meal', 'meals', 'dining', 'restaurant', 'pantry'],
   hungry: ['food', 'pantry', 'groceries', 'meal', 'meals'],
   ride: ['transit', 'transportation', 'van', 'bus', 'shuttle'],
   bus: ['transit', 'transportation', 'dial-a-ride', 'access forsyth'],
-  house: ['housing', 'rent', 'shelter', 'home'],
+  house: ['housing', 'rent', 'shelter'],
   apt: ['housing', 'apartment', 'rent'],
   apartment: ['housing', 'rent', 'eviction'],
-  fix: ['repair', 'repairs', 'maintenance', 'service'],
+  fix: ['repair', 'repairs', 'maintenance'],
   broken: ['repair', 'repairs', 'maintenance'],
-  vet: ['veterinary', 'animal', 'pet', 'vaccine', 'veteran'],
+  vet: ['veterinary', 'veteran', 'animal', 'pet'],
   job: ['workforce', 'career', 'employment', 'resume'],
   work: ['workforce', 'job', 'career', 'employment'],
   old: ['senior', 'seniors', 'elderly', 'aging'],
   elderly: ['senior', 'seniors', 'aging', 'meals on wheels'],
   sick: ['clinic', 'medical', 'health', 'urgent care']
 };
+
+// Normalize common English plural forms into singular stems without over-stemming short or irregular nouns
+export function singularizeWord(word: string): string {
+  const w = word.toLowerCase().trim();
+  if (w.length <= 3) return w;
+  if (w.endsWith('ies') && w.length > 4) {
+    return `${w.slice(0, -3)}y`;
+  }
+  if (/(ches|shes|xes|zes|sses)$/.test(w) && w.length > 4) {
+    return w.slice(0, -2);
+  }
+  if (w.endsWith('s') && !/(ss|us|is|ous)$/.test(w)) {
+    return w.slice(0, -1);
+  }
+  return w;
+}
 
 // Compute optimal string alignment (Damerau-Levenshtein) distance between two lowercase strings
 export function damerauDistance(a: string, b: string): number {
@@ -228,43 +287,100 @@ export function damerauDistance(a: string, b: string): number {
   return dp[m][n];
 }
 
-// Split any string into normalized alphanumeric lowercase words for fuzzy comparison
-function extractWords(text: string): string[] {
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+// Normalize text into lowercase alphanumeric words with spaces (stripping apostrophes cleanly)
+function normalizeSearchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-// Check if a query token matches target text directly or within a bounded typo edit distance
-export function fuzzyTokenMatches(textLower: string, words: string[], token: string): 'exact' | 'prefix' | 'fuzzy' | null {
-  if (!token) return null;
+// Split any string into normalized alphanumeric lowercase words for exact, stem, and fuzzy comparison
+function extractWords(text: string): string[] {
+  const norm = normalizeSearchText(text);
+  return norm ? norm.split(' ') : [];
+}
 
-  // Use word-boundary matching for short tokens (<= 3 chars) so 'car' does not match 'care'
-  if (token.length <= 3) {
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`\\b${escaped}\\b`, 'i').test(textLower)) {
+// Check if two individual normalized words match strictly or as singular/plural forms
+function wordsMatchExactOrStem(fieldWord: string, tokenWord: string): boolean {
+  if (fieldWord === tokenWord) return true;
+  if (fieldWord.length >= 3 && tokenWord.length >= 3) {
+    return singularizeWord(fieldWord) === singularizeWord(tokenWord);
+  }
+  return false;
+}
+
+// Check if a contiguous sequence of query words appears in a field word array (with plural/singular support)
+function findPhraseMatch(fieldWords: string[], phraseWords: string[]): { matched: boolean; atStart: boolean } {
+  if (phraseWords.length === 0 || fieldWords.length < phraseWords.length) {
+    return { matched: false, atStart: false };
+  }
+
+  for (let i = 0; i <= fieldWords.length - phraseWords.length; i++) {
+    let allEqual = true;
+    for (let j = 0; j < phraseWords.length; j++) {
+      if (!wordsMatchExactOrStem(fieldWords[i + j], phraseWords[j])) {
+        allEqual = false;
+        break;
+      }
+    }
+    if (allEqual) {
+      return { matched: true, atStart: i === 0 };
+    }
+  }
+
+  return { matched: false, atStart: false };
+}
+
+// Check if a single query token matches target words directly (including plural/singular), by prefix, or bounded typo
+export function fuzzyTokenMatches(_textLower: string, words: string[], token: string): 'exact' | 'prefix' | 'fuzzy' | null {
+  const cleanToken = normalizeSearchText(token);
+  if (!cleanToken || words.length === 0) return null;
+  const tokenStem = singularizeWord(cleanToken);
+
+  // 1. Word-level exact or singular/plural match (prevents substring false positives like "car" -> "care")
+  for (const word of words) {
+    if (word === cleanToken || (word.length >= 3 && cleanToken.length >= 3 && singularizeWord(word) === tokenStem)) {
       return 'exact';
     }
-    return null;
   }
 
-  // Direct substring hit across the normalized text field
-  if (textLower.includes(token)) {
-    return 'exact';
+  // 2. Word-prefix match for >= 4 char tokens (handles partial typing and roots like "auto" -> "automotive")
+  if (cleanToken.length >= 4) {
+    for (const word of words) {
+      if (word.startsWith(cleanToken)) {
+        return 'prefix';
+      }
+    }
   }
 
-  // Check if any word in the field starts with the typed token prefix (handles partial typing)
-  if (token.length >= 4 && words.some(w => w.startsWith(token))) {
-    return 'prefix';
-  }
+  // 3. Strict bounded typo tolerance: 1 edit for >= 5 chars, 2 edits ONLY for >= 10 chars with matching 2-char start
+  if (cleanToken.length >= 5) {
+    const allowTwoEdits = cleanToken.length >= 10;
+    const maxDist = allowTwoEdits ? 2 : 1;
 
-  // Allow 1 typo for 5–7 char tokens or 2 typos for >= 8 char tokens sharing the initial letter
-  if (token.length >= 5) {
-    const maxDist = token.length >= 8 ? 2 : 1;
     for (const word of words) {
       if (word.length < 4) continue;
-      if (Math.abs(word.length - token.length) > maxDist) continue;
-      if (word[0] !== token[0]) continue;
-      if (damerauDistance(token, word) <= maxDist) {
-        return 'fuzzy';
+      const wordStem = singularizeWord(word);
+      const candidates: Array<[string, string]> = [
+        [cleanToken, word],
+        [tokenStem, wordStem]
+      ];
+
+      for (const [a, b] of candidates) {
+        if (a.length < 5 || b.length < 4) continue;
+        const lenDiff = Math.abs(a.length - b.length);
+        if (lenDiff > (allowTwoEdits ? 1 : maxDist)) continue;
+        if (a[0] !== b[0]) continue;
+        if (allowTwoEdits && a.length >= 10 && b.length >= 10 && a[1] !== b[1]) continue;
+
+        const dist = damerauDistance(a, b);
+        const allowedForPair = a.length >= 10 && b.length >= 10 ? 2 : 1;
+        if (dist <= allowedForPair) {
+          return 'fuzzy';
+        }
       }
     }
   }
@@ -272,9 +388,9 @@ export function fuzzyTokenMatches(textLower: string, words: string[], token: str
   return null;
 }
 
-// Resolve all civic categories hinted by a raw query or its misspelled tokens
+// Resolve civic categories hinted by a query (only using strict word/stem matching plus broad terms)
 export function inferMatchingCategories(query: string): CategoryType[] {
-  const qLower = query.toLowerCase().trim();
+  const qLower = normalizeSearchText(query);
   if (!qLower) return [];
 
   const tokens = extractWords(qLower).filter(t => !SEARCH_STOPWORDS.has(t));
@@ -282,21 +398,22 @@ export function inferMatchingCategories(query: string): CategoryType[] {
 
   for (const group of CATEGORY_ALIASES) {
     for (const term of group.terms) {
-      // Check multi-word phrases directly against the full query
       if (term.includes(' ')) {
-        if (qLower.includes(term)) {
+        const termWords = extractWords(term);
+        if (findPhraseMatch(extractWords(qLower), termWords).matched) {
           matchedCategories.add(group.category);
           break;
         }
         continue;
       }
 
-      // Check single-word category aliases against each query token with typo tolerance
+      const termStem = singularizeWord(term);
       for (const token of tokens) {
+        const tokenStem = singularizeWord(token);
         if (
           token === term ||
-          (token.length >= 4 && term.startsWith(token)) ||
-          (token.length >= 5 && term.length >= 4 && token[0] === term[0] && damerauDistance(token, term) <= (token.length >= 8 ? 2 : 1))
+          tokenStem === termStem ||
+          (token.length >= 5 && term.length >= 5 && token[0] === term[0] && Math.abs(token.length - term.length) <= 1 && damerauDistance(token, term) <= 1)
         ) {
           matchedCategories.add(group.category);
           break;
@@ -308,120 +425,448 @@ export function inferMatchingCategories(query: string): CategoryType[] {
   return Array.from(matchedCategories);
 }
 
-// Compute a numeric relevance score for a single ResourceItem against a visitor's search query
-export function scoreResourceMatch(item: ResourceItem, query: string): number {
-  const qLower = query.toLowerCase().trim();
-  if (!qLower) return 1;
+// Determine whether a token legitimately represents the entire civic category itself
+function isBroadCategoryMatch(category: CategoryType, token: string): boolean {
+  const broadSet = BROAD_CATEGORY_TERMS[category];
+  if (!broadSet || broadSet.size === 0) return false;
+  const stem = singularizeWord(token);
+  return broadSet.has(token) || broadSet.has(stem);
+}
 
-  // Collect normalized searchable fields (preserving both apostrophe and apostrophe-free brand forms)
-  const normalizeField = (text: string) => {
-    const lower = text.toLowerCase();
-    const compact = lower.replace(/['’]/g, '');
-    return compact !== lower ? `${lower} ${compact}` : lower;
-  };
-  const nameLower = normalizeField(item.name);
-  const categoryLower = `${item.categoryLabel} ${item.category}`.toLowerCase();
-  const taglineLower = normalizeField(item.tagline);
-  const descLower = normalizeField(item.description);
-  const servicesLower = item.keyServices.join(' ').toLowerCase();
-  const eligLower = item.eligibility.toLowerCase();
-  const intakeLower = (item.intakeRequirements || []).join(' ').toLowerCase();
-  const addressLower = `${item.address} ${item.district}`.toLowerCase();
-  const metaLower = `${item.cost} ${item.phone} ${item.languages.join(' ')}`.toLowerCase();
+// Structured field bundle shared by both community resource scoring and community event scoring
+interface SearchableFields {
+  title: string;
+  category: CategoryType;
+  categoryLabel: string;
+  primaryFields: string[];
+  secondaryFields: string[];
+  metaFields: string[];
+  isEmergency?: boolean;
+  isVerified?: boolean;
+}
 
-  // Combine all text once for word-level fuzzy matching
-  const combinedText = `${nameLower} ${categoryLower} ${taglineLower} ${descLower} ${servicesLower} ${eligLower} ${intakeLower} ${addressLower} ${metaLower}`;
-  const combinedWords = extractWords(combinedText);
+type FieldHitKind = 'exact' | 'prefix' | 'fuzzy';
 
-  let score = 0;
+interface TokenEvaluation {
+  token: string;
+  matched: boolean;
+  matchedInCoreContent: boolean;
+  matchedInAnyContent: boolean;
+  isDirectContentHit: boolean;
+  inTitle: boolean;
+  inPrimary: boolean;
+  inSecondary: boolean;
+  bestWeight: number;
+  breadthBonus: number;
+}
 
-  // 1. High priority boosts for exact full-phrase hits across key fields
-  if (nameLower.includes(qLower)) score += 60;
-  if (categoryLower.includes(qLower)) score += 45;
-  if (taglineLower.includes(qLower)) score += 30;
-  if (servicesLower.includes(qLower)) score += 28;
-  if (descLower.includes(qLower)) score += 18;
-  if (eligLower.includes(qLower)) score += 16;
-  if (addressLower.includes(qLower)) score += 16;
-  if (metaLower.includes(qLower)) score += 20;
+// Look up curated synonyms matching core descriptive fields without matching boilerplate metadata
+function findBestSynonymHit(
+  token: string,
+  titleWords: string[],
+  primaryWords: string[],
+  secondaryWords: string[]
+): { tier: 'title' | 'primary' | 'secondary' | null; weight: number } {
+  const stem = singularizeWord(token);
+  const synList = Array.from(new Set([...(WORD_SYNONYMS[token] || []), ...(WORD_SYNONYMS[stem] || [])]));
+  if (synList.length === 0) return { tier: null, weight: 0 };
 
-  // 2. Category alias and typo intent match boost (e.g. "resturants" -> dining category)
-  const inferredCategories = inferMatchingCategories(qLower);
-  if (inferredCategories.includes(item.category)) {
-    score += 40;
+  let bestTier: 'title' | 'primary' | 'secondary' | null = null;
+  let bestWeight = 0;
+
+  for (const syn of synList) {
+    const synWords = extractWords(syn);
+    if (synWords.length === 0) continue;
+
+    if (synWords.length > 1) {
+      if (findPhraseMatch(titleWords, synWords).matched && bestWeight < 160) {
+        bestTier = 'title';
+        bestWeight = 160;
+      } else if (findPhraseMatch(primaryWords, synWords).matched && bestWeight < 130) {
+        bestTier = 'primary';
+        bestWeight = 130;
+      } else if (findPhraseMatch(secondaryWords, synWords).matched && bestWeight < 90) {
+        bestTier = 'secondary';
+        bestWeight = 90;
+      }
+      continue;
+    }
+
+    const synToken = synWords[0];
+    const titleHit = titleWords.some(w => wordsMatchExactOrStem(w, synToken));
+    if (titleHit && bestWeight < 160) {
+      bestTier = 'title';
+      bestWeight = 160;
+      continue;
+    }
+
+    const primaryHit = primaryWords.some(w => wordsMatchExactOrStem(w, synToken));
+    if (primaryHit && bestWeight < 130) {
+      bestTier = 'primary';
+      bestWeight = 130;
+      continue;
+    }
+
+    const secondaryHit = secondaryWords.some(w => wordsMatchExactOrStem(w, synToken));
+    if (secondaryHit && bestWeight < 90) {
+      bestTier = 'secondary';
+      bestWeight = 90;
+    }
   }
 
-  // Boost emergency-flagged services when visitor asks for urgent or 24/7 crisis help
-  if (item.isEmergency && /\b(crisis|988|211|911|emergency|urgent|hotline|24\/7|suicide|abuse|haven)\b/i.test(qLower)) {
-    score += 35;
-  }
+  return { tier: bestTier, weight: bestWeight };
+}
 
-  // 3. Tokenize query into meaningful words and match across fields with synonyms and fuzzy typos
-  const rawTokens = extractWords(qLower);
-  const queryTokens = rawTokens.filter(t => !SEARCH_STOPWORDS.has(t));
-  const activeTokens = queryTokens.length > 0 ? queryTokens : rawTokens;
+// Compute a hierarchical, deterministic relevance score for either a ResourceItem or a CommunityEvent
+function scoreSearchableItem(fields: SearchableFields, query: string): number {
+  const qNorm = normalizeSearchText(query);
+  if (!qNorm) return 1;
 
-  let matchedTokenCount = 0;
+  const titleNorm = normalizeSearchText(fields.title);
+  const titleWords = extractWords(fields.title);
+  const primaryText = fields.primaryFields.join(' ');
+  const secondaryText = fields.secondaryFields.join(' ');
+  const metaText = fields.metaFields.join(' ');
+  const primaryWords = extractWords(primaryText);
+  const secondaryWords = extractWords(secondaryText);
+  const metaWords = extractWords(metaText);
 
-  for (const token of activeTokens) {
-    let tokenMatched = false;
+  const rawQueryWords = extractWords(qNorm);
+  if (rawQueryWords.length === 0) return 0;
 
-    // Evaluate primary token match against each weighted resource field
-    const nameHit = fuzzyTokenMatches(nameLower, extractWords(nameLower), token);
-    if (nameHit === 'exact') { score += 25; tokenMatched = true; }
-    else if (nameHit === 'prefix') { score += 18; tokenMatched = true; }
-    else if (nameHit === 'fuzzy') { score += 14; tokenMatched = true; }
+  const filteredTokens = rawQueryWords.filter(t => !SEARCH_STOPWORDS.has(t));
+  const activeTokens = filteredTokens.length > 0 ? filteredTokens : rawQueryWords;
+  const isMultiWord = activeTokens.length > 1;
 
-    const catHit = fuzzyTokenMatches(categoryLower, extractWords(categoryLower), token);
-    if (catHit) { score += 22; tokenMatched = true; }
+  // Evaluate every active query token independently against title, primary, secondary, metadata, broad category, and synonyms
+  const evaluations: TokenEvaluation[] = activeTokens.map((token) => {
+    const titleHit: FieldHitKind | null = fuzzyTokenMatches(titleNorm, titleWords, token);
+    const primaryHit: FieldHitKind | null = fuzzyTokenMatches(primaryText, primaryWords, token);
+    const secondaryHit: FieldHitKind | null = fuzzyTokenMatches(secondaryText, secondaryWords, token);
+    const metaHit: FieldHitKind | null = fuzzyTokenMatches(metaText, metaWords, token);
 
-    const svcHit = fuzzyTokenMatches(servicesLower, extractWords(servicesLower), token);
-    if (svcHit) { score += 14; tokenMatched = true; }
+    let bestWeight = 0;
+    let inTitle = false;
+    let inPrimary = false;
+    let inSecondary = false;
+    let isDirectContentHit = false;
+    let matchedInCoreContent = false;
+    let matchedInAnyContent = false;
+    let fieldsHit = 0;
 
-    const tagHit = fuzzyTokenMatches(taglineLower, extractWords(taglineLower), token);
-    if (tagHit) { score += 12; tokenMatched = true; }
-
-    const otherText = `${descLower} ${eligLower} ${intakeLower} ${addressLower} ${metaLower}`;
-    const otherHit = fuzzyTokenMatches(otherText, combinedWords, token);
-    if (otherHit) { score += otherHit === 'fuzzy' ? 7 : 10; tokenMatched = true; }
-
-    // Evaluate expanded synonyms for this token when present
-    const synonyms = WORD_SYNONYMS[token] || [];
-    for (const syn of synonyms) {
-      if (combinedText.includes(syn)) {
-        score += 10;
-        tokenMatched = true;
+    if (titleHit) {
+      matchedInCoreContent = true;
+      matchedInAnyContent = true;
+      inTitle = true;
+      fieldsHit += 1;
+      if (titleHit === 'exact') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 360);
+      } else if (titleHit === 'prefix') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 270);
+      } else {
+        bestWeight = Math.max(bestWeight, 110);
       }
     }
 
-    if (tokenMatched) {
-      matchedTokenCount += 1;
+    if (primaryHit) {
+      matchedInCoreContent = true;
+      matchedInAnyContent = true;
+      inPrimary = true;
+      fieldsHit += 1;
+      if (primaryHit === 'exact') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 240);
+      } else if (primaryHit === 'prefix') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 180);
+      } else {
+        bestWeight = Math.max(bestWeight, 90);
+      }
+    }
+
+    if (secondaryHit) {
+      matchedInCoreContent = true;
+      matchedInAnyContent = true;
+      inSecondary = true;
+      fieldsHit += 1;
+      if (secondaryHit === 'exact') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 140);
+      } else if (secondaryHit === 'prefix') {
+        isDirectContentHit = true;
+        bestWeight = Math.max(bestWeight, 110);
+      } else {
+        bestWeight = Math.max(bestWeight, 55);
+      }
+    }
+
+    // Only check curated synonyms against core descriptive fields (never paperwork/intake boilerplate)
+    if (!isDirectContentHit) {
+      const synHit = findBestSynonymHit(token, titleWords, primaryWords, secondaryWords);
+      if (synHit.tier) {
+        matchedInCoreContent = true;
+        matchedInAnyContent = true;
+        if (synHit.tier === 'title') inTitle = true;
+        else if (synHit.tier === 'primary') inPrimary = true;
+        else inSecondary = true;
+        bestWeight = Math.max(bestWeight, synHit.weight);
+      }
+    }
+
+    // Broad category counts only when token genuinely names the primary category itself (e.g. "food" -> food)
+    const broadCatHit = isBroadCategoryMatch(fields.category, token);
+    if (broadCatHit) {
+      bestWeight = Math.max(bestWeight, 75);
+    }
+
+    // Paperwork/eligibility metadata counts for direct hits in single-word lookups (e.g. "Medicaid")
+    // or as supporting hits, never qualifying an unrelated multi-word subject on its own
+    if (!matchedInCoreContent && metaHit && metaHit !== 'fuzzy') {
+      matchedInAnyContent = true;
+      bestWeight = Math.max(bestWeight, 50);
+    }
+
+    const matched = matchedInCoreContent || broadCatHit || (!isMultiWord && matchedInAnyContent);
+    const breadthBonus = fieldsHit > 1 ? Math.min(40, (fieldsHit - 1) * 20) : 0;
+
+    return {
+      token,
+      matched,
+      matchedInCoreContent,
+      matchedInAnyContent,
+      isDirectContentHit,
+      inTitle,
+      inPrimary,
+      inSecondary,
+      bestWeight,
+      breadthBonus
+    };
+  });
+
+  const matchedEvals = evaluations.filter(e => e.matched);
+  const matchedCount = matchedEvals.length;
+  if (matchedCount === 0) return 0;
+
+  const coreMatchedCount = evaluations.filter(e => e.matchedInCoreContent).length;
+
+  // Enforce strict query meaningfulness rules so weak incidental or boilerplate matches are excluded
+  if (!isMultiWord) {
+    const single = evaluations[0];
+    if (!single.matched) return 0;
+  } else {
+    const specificEvals = evaluations.filter(e => {
+      const stem = singularizeWord(e.token);
+      return !GENERIC_QUERY_MODIFIERS.has(e.token) && !GENERIC_QUERY_MODIFIERS.has(stem);
+    });
+    const missedSpecific = specificEvals.filter(e => !e.matched);
+
+    // Every specific subject token must match in core content or broad category
+    if (specificEvals.length === 0) {
+      if (matchedCount < activeTokens.length && coreMatchedCount === 0) return 0;
+    } else if (specificEvals.length <= 2) {
+      if (missedSpecific.length > 0) return 0;
+    } else {
+      const minRequiredSpecific = Math.ceil(specificEvals.length * 0.67);
+      const matchedSpecificCount = specificEvals.length - missedSpecific.length;
+      if (matchedSpecificCount < minRequiredSpecific || coreMatchedCount < 2) {
+        return 0;
+      }
+    }
+
+    if (specificEvals.length > 0 && specificEvals.every(e => !e.matchedInCoreContent && !isBroadCategoryMatch(fields.category, e.token))) {
+      return 0;
     }
   }
 
-  // 4. Bonus when every non-stopword token in a multi-word search is satisfied
-  if (activeTokens.length > 1 && matchedTokenCount === activeTokens.length) {
-    score += 25;
+  // Compute strict hierarchical Tier Base so weaker tiers can never outscore stronger tiers
+  let tierBase = 0;
+
+  // Tier 1: Exact Full Title Match (normalized exact or single-word stem equality)
+  const isExactTitle =
+    titleNorm === qNorm ||
+    (titleWords.length === rawQueryWords.length &&
+      titleWords.every((w, idx) => wordsMatchExactOrStem(w, rawQueryWords[idx])));
+
+  if (isExactTitle) {
+    tierBase = 10000;
+  } else {
+    const rawPhraseTitle = findPhraseMatch(titleWords, rawQueryWords);
+    const activePhraseTitle = findPhraseMatch(titleWords, activeTokens);
+    const titlePhrase = rawPhraseTitle.matched ? rawPhraseTitle : activePhraseTitle;
+
+    const rawPhrasePrimary = findPhraseMatch(primaryWords, rawQueryWords);
+    const activePhrasePrimary = findPhraseMatch(primaryWords, activeTokens);
+    const primaryPhrase = rawPhrasePrimary.matched ? rawPhrasePrimary : activePhrasePrimary;
+
+    const rawPhraseSecondary = findPhraseMatch(secondaryWords, rawQueryWords);
+    const activePhraseSecondary = findPhraseMatch(secondaryWords, activeTokens);
+    const secondaryPhrase = rawPhraseSecondary.matched ? rawPhraseSecondary : activePhraseSecondary;
+
+    const allMatched = matchedCount === activeTokens.length;
+    const allDirectInTitle = evaluations.every(e => e.inTitle && e.isDirectContentHit);
+    const allInTitle = evaluations.every(e => e.inTitle);
+    const allInTitleOrPrimary = evaluations.every(e => e.inTitle || e.inPrimary);
+    const allInTitlePrimaryOrCategory = evaluations.every(
+      e => e.inTitle || e.inPrimary || isBroadCategoryMatch(fields.category, e.token)
+    );
+
+    if (isMultiWord) {
+      if (titlePhrase.matched) {
+        tierBase = titlePhrase.atStart ? 7400 : 7000;
+      } else if (allDirectInTitle) {
+        tierBase = 6200;
+      } else if (allInTitle) {
+        tierBase = 5800;
+      } else if (primaryPhrase.matched) {
+        tierBase = 5000;
+      } else if (allMatched && allInTitleOrPrimary) {
+        tierBase = 4000;
+      } else if (allMatched && allInTitlePrimaryOrCategory) {
+        tierBase = 3700;
+      } else if (secondaryPhrase.matched) {
+        tierBase = 3500;
+      } else if (allMatched) {
+        tierBase = 2500;
+      } else {
+        const ratioScore = Math.round((matchedCount / activeTokens.length) * 350);
+        const topFieldBoost = evaluations.some(e => e.inTitle && e.isDirectContentHit)
+          ? 250
+          : evaluations.some(e => e.inPrimary && e.isDirectContentHit)
+          ? 120
+          : 0;
+        tierBase = 800 + ratioScore + topFieldBoost;
+      }
+    } else {
+      const single = evaluations[0];
+      if (single.inTitle && single.isDirectContentHit) {
+        tierBase = findPhraseMatch(titleWords, activeTokens).atStart ? 1650 : 1500;
+      } else if (single.inPrimary && single.isDirectContentHit) {
+        tierBase = 1100;
+      } else if (single.inSecondary && single.isDirectContentHit) {
+        tierBase = 750;
+      } else if (single.matchedInCoreContent && (single.inTitle || single.inPrimary)) {
+        tierBase = 550;
+      } else if (isBroadCategoryMatch(fields.category, single.token)) {
+        tierBase = 400;
+      } else if (single.matchedInCoreContent) {
+        tierBase = 300;
+      } else {
+        // Metadata-only direct match (e.g. "Medicaid" in eligibility)
+        tierBase = 240;
+      }
+    }
   }
 
-  // Filter out incidental single-token noise (e.g. matching only "free") on multi-word queries
-  if (activeTokens.length > 1 && matchedTokenCount < activeTokens.length && score < 25) {
-    return 0;
-  }
+  // Bounded intra-tier tie-breakers (kept within tier margins so weaker content never leaps a tier)
+  const rawTokenSum = matchedEvals.reduce((sum, e) => sum + e.bestWeight + e.breadthBonus, 0);
+  const tokenQualityTieBreaker = Math.min(200, Math.round(rawTokenSum / (activeTokens.length * 2.2)));
 
-  return score;
+  // Meaningful primary-category alignment bonus when query genuinely targets this listing's primary category
+  const hasGenuineCategoryMatch = activeTokens.some(t => isBroadCategoryMatch(fields.category, t));
+  const categoryAlignmentBonus = hasGenuineCategoryMatch ? 750 : 0;
+
+  // Avoid ranking pet-food animal shelters above human food pantries when visitor did not search for pets
+  const queryMentionsAnimals = activeTokens.some(t =>
+    ['pet', 'pets', 'animal', 'animals', 'dog', 'dogs', 'cat', 'cats', 'vet'].includes(t)
+  );
+  const queryMentionsFood = activeTokens.some(t =>
+    ['food', 'pantry', 'pantries', 'grocery', 'groceries', 'meal', 'meals'].includes(t)
+  );
+  const isAnimalFoodProgram =
+    fields.category === 'animals' ||
+    /\b(pet food|pet pantry|animal & livestock|pet sheltering)\b/i.test(
+      `${fields.title} ${primaryText}`
+    );
+  const petDisambiguationAdjustment =
+    isAnimalFoodProgram && queryMentionsFood && !queryMentionsAnimals ? -600 : 0;
+
+  const allMatchedDirect = matchedEvals.every(e => e.isDirectContentHit);
+  const directTieBreaker = allMatchedDirect ? 50 : 0;
+
+  const emergencyTieBreaker =
+    fields.isEmergency && /\b(crisis|988|211|911|emergency|urgent|hotline|24\/7|suicide|abuse|haven)\b/i.test(query)
+      ? 60
+      : 0;
+
+  const verifiedTieBreaker = fields.isVerified !== false ? 15 : 0;
+
+  return Math.max(
+    1,
+    tierBase +
+      tokenQualityTieBreaker +
+      categoryAlignmentBonus +
+      petDisambiguationAdjustment +
+      directTieBreaker +
+      emergencyTieBreaker +
+      verifiedTieBreaker
+  );
+}
+
+// Compute a numeric relevance score for a single ResourceItem against a visitor's search query
+export function scoreResourceMatch(item: ResourceItem, query: string): number {
+  return scoreSearchableItem(
+    {
+      title: item.name,
+      category: item.category,
+      categoryLabel: item.categoryLabel || CATEGORY_LABELS[item.category] || item.category,
+      primaryFields: [item.tagline, ...(item.keyServices || [])],
+      secondaryFields: [
+        item.description,
+        item.address,
+        item.district,
+        item.cost,
+        ...(item.languages || [])
+      ],
+      metaFields: [
+        item.eligibility,
+        ...(item.intakeRequirements || []),
+        item.phone
+      ],
+      isEmergency: item.isEmergency,
+      isVerified: item.isVerified
+    },
+    query
+  );
+}
+
+// Compute a numeric relevance score for a single CommunityEvent using the exact same relevance rules
+export function scoreEventMatch(event: CommunityEvent, query: string): number {
+  return scoreSearchableItem(
+    {
+      title: event.title,
+      category: event.category,
+      categoryLabel: CATEGORY_LABELS[event.category] || event.category,
+      primaryFields: [event.organizer],
+      secondaryFields: [
+        event.description,
+        event.location,
+        event.district,
+        ...(event.languages || []),
+        event.freeRefreshments ? 'free snacks refreshments' : '',
+        event.childcareAvailable ? 'childcare available' : ''
+      ],
+      metaFields: [
+        event.date,
+        event.time,
+        event.contactPhone
+      ],
+      isVerified: event.isVerified
+    },
+    query
+  );
 }
 
 // Suggest clickable category labels or corrections when a search yields zero matches
 export function suggestSearchCorrections(query: string): Array<{ id: CategoryType; label: string }> {
-  const qLower = query.toLowerCase().trim();
+  const qLower = normalizeSearchText(query);
   const nonAllCategories = CATEGORIES.filter(c => c.id !== 'all');
 
   if (!qLower) {
     return nonAllCategories.slice(0, 4).map(c => ({ id: c.id as CategoryType, label: c.label }));
   }
 
-  // First check category aliases using relaxed fuzzy matching
   const tokens = extractWords(qLower);
   const scored = nonAllCategories.map(cat => {
     let bestScore = 0;
@@ -435,7 +880,6 @@ export function suggestSearchCorrections(query: string): Array<{ id: CategoryTyp
       }
     }
 
-    // Check against alias list for that category
     const aliasGroup = CATEGORY_ALIASES.find(a => a.category === cat.id);
     if (aliasGroup) {
       for (const term of aliasGroup.terms) {
@@ -535,37 +979,35 @@ const KNOWN_TYPO_CORRECTIONS: Record<string, string> = {
   cummng: 'cumming',
   autsm: 'autism',
   alchohol: 'alcohol',
-  diabtes: 'diabetes'
+  diabtes: 'diabetes',
+  apliance: 'appliance',
+  apliances: 'appliances',
+  applince: 'appliance',
+  applinces: 'appliances',
+  assistnce: 'assistance',
+  asistance: 'assistance'
 };
 
 // Structured representation of a single autocorrected search token
 export interface AutocorrectCorrection {
-  // Original misspelled token typed by the visitor
   original: string;
-  // Resolved dictionary spelling matching case capitalization
   corrected: string;
 }
 
 // Output returned by autocorrectQuery summarizing query rewriting and readiness
 export interface AutocorrectResult {
-  // Raw input query string before autocorrection
   originalQuery: string;
-  // Query string with misspelled tokens replaced
   correctedQuery: string;
-  // True when at least one token in the query was rewritten
   wasCorrected: boolean;
-  // List of individual token replacements applied
   corrections: AutocorrectCorrection[];
-  // True when corrections look like finished typos rather than partial mid-word typing
   isReadyForInlineCommit: boolean;
 }
 
-// Build a weighted vocabulary of real directory and civic search terms once at module startup
+// Build a weighted vocabulary of real directory and event search terms once at module startup
 const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_LIST, priorityTerms: PRIORITY_SEARCH_TERMS } = (() => {
   const freq = new Map<string, number>();
   const priority = new Set<string>();
 
-  // Record a word into the vocabulary map with an optional frequency boost
   const addWord = (word: string, weight = 1, isPriority = false) => {
     const clean = word.toLowerCase().trim();
     if (clean.length < 3 || !/^[a-z0-9]+$/.test(clean) || /^\d+$/.test(clean)) return;
@@ -574,7 +1016,6 @@ const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_
     if (isPriority) priority.add(clean);
   };
 
-  // Index every word appearing across all verified directory listings
   for (const item of COMMUNITY_RESOURCES) {
     const textFields = [
       { text: item.name, weight: 4, isPriority: true },
@@ -592,14 +1033,24 @@ const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_
       for (const word of extractWords(field.text)) {
         addWord(word, field.weight, field.isPriority);
       }
-      // Also index apostrophe-stripped possessive forms (e.g. "Tam's" -> "tams", "Giorgio's" -> "giorgios")
-      for (const word of extractWords(field.text.replace(/['’]s\b/gi, 's'))) {
+    }
+  }
+
+  for (const evt of COMMUNITY_EVENTS) {
+    const eventFields = [
+      { text: evt.title, weight: 4, isPriority: true },
+      { text: evt.organizer, weight: 3, isPriority: true },
+      { text: evt.location, weight: 2, isPriority: false },
+      { text: evt.description, weight: 1, isPriority: false },
+      { text: evt.district, weight: 3, isPriority: false }
+    ];
+    for (const field of eventFields) {
+      for (const word of extractWords(field.text)) {
         addWord(word, field.weight, field.isPriority);
       }
     }
   }
 
-  // Index category labels and canonical alias terms so everyday keywords stay valid and prioritized
   for (const cat of CATEGORIES) {
     for (const word of extractWords(cat.label)) {
       addWord(word, 12, true);
@@ -653,18 +1104,16 @@ function isLikelyCompleteTypo(originalLower: string, correctedLower: string): bo
 function autocorrectSingleToken(tokenLower: string): string | null {
   if (tokenLower.length < 4 || /^\d+$/.test(tokenLower)) return null;
 
-  // Immediate hit from explicit misspelling map
   if (KNOWN_TYPO_CORRECTIONS[tokenLower]) {
     return KNOWN_TYPO_CORRECTIONS[tokenLower];
   }
 
-  // Only run generic edit-distance replacement on >= 5 char tokens so short names/acronyms stay safe
   if (tokenLower.length < 5) {
     return null;
   }
 
-  // Leave valid dictionary words untouched
-  if (DIRECTORY_VOCABULARY.has(tokenLower)) {
+  // Leave valid dictionary words and their plural/singular inflections untouched
+  if (DIRECTORY_VOCABULARY.has(tokenLower) || DIRECTORY_VOCABULARY.has(singularizeWord(tokenLower))) {
     return null;
   }
 
@@ -675,8 +1124,7 @@ function autocorrectSingleToken(tokenLower: string): string | null {
     }
   }
 
-  // Allow up to 1 edit for 4–6 char words or up to 2 edits for >= 7 char words
-  const maxDist = tokenLower.length >= 7 ? 2 : 1;
+  const maxDist = tokenLower.length >= 8 ? 2 : 1;
   let bestCandidate: string | null = null;
   let bestRank = -Infinity;
 
@@ -684,7 +1132,6 @@ function autocorrectSingleToken(tokenLower: string): string | null {
     if (candidate.length < 4) continue;
     if (Math.abs(candidate.length - tokenLower.length) > maxDist) continue;
 
-    // Require matching initial character or transposed opening pair to avoid wild false positives
     const sameStart = candidate[0] === tokenLower[0];
     const transposedStart =
       tokenLower.length >= 2 &&
@@ -695,11 +1142,8 @@ function autocorrectSingleToken(tokenLower: string): string | null {
 
     const dist = damerauDistance(tokenLower, candidate);
     if (dist === 0 || dist > maxDist) continue;
+    if (dist === 2 && tokenLower.length < 8) continue;
 
-    // Require high-confidence 1-edit match unless length >= 7 and clearly close
-    if (dist === 2 && tokenLower.length < 7) continue;
-
-    // Score candidate preferring minimal edit distance, domain keywords, matching plural suffix, and high frequency
     let rank = (maxDist - dist) * 100 + Math.min(frequency, 60);
     if (PRIORITY_SEARCH_TERMS.has(candidate)) rank += 45;
     if (sameStart) rank += 20;
@@ -730,7 +1174,6 @@ export function autocorrectQuery(query: string): AutocorrectResult {
   const corrections: AutocorrectCorrection[] = [];
   let allComplete = true;
 
-  // Replace word tokens in-place so spacing, hyphens, and trailing spaces stay intact
   const correctedQuery = query.replace(/[A-Za-z0-9]+/g, (word, offset: number) => {
     const lower = word.toLowerCase();
     const replacement = autocorrectSingleToken(lower);
@@ -741,7 +1184,6 @@ export function autocorrectQuery(query: string): AutocorrectResult {
     const cased = matchWordCasing(word, replacement);
     corrections.push({ original: word, corrected: cased });
 
-    // A token followed by trailing characters (space/punctuation) is always finished
     const followedBySeparator = offset + word.length < query.length;
     if (!followedBySeparator && !isLikelyCompleteTypo(lower, replacement)) {
       allComplete = false;
@@ -758,4 +1200,3 @@ export function autocorrectQuery(query: string): AutocorrectResult {
     isReadyForInlineCommit: corrections.length > 0 && allComplete
   };
 }
-
