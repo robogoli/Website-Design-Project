@@ -1,19 +1,10 @@
-// Import React and state hook for analytics opt-out toggle
-import React, { useState } from 'react';
-// Import Lucide icons for device badges and GitHub repository link
+// Import React for rendering the global site footer
+import React from 'react';
+// Import Lucide icons for device badges, privacy shield, and GitHub repository link
 import { Smartphone, Monitor, Github, ExternalLink, ShieldCheck } from 'lucide-react';
-import { isAnalyticsOptedOut, setAnalyticsOptedOut } from '../utils/uxAnalytics';
 
 // Global footer component displaying brand summary, supported devices, privacy notice, and repository link
 export const Footer: React.FC = () => {
-  const [optedOut, setOptedOut] = useState<boolean>(() => isAnalyticsOptedOut());
-
-  const handleToggleOptOut = () => {
-    const next = !optedOut;
-    setAnalyticsOptedOut(next);
-    setOptedOut(next);
-  };
-
   return (
     // Footer landmark hidden when printing physical resource sheets
     <footer className="civic-footer print:hidden">
@@ -58,20 +49,11 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Privacy-preserving anonymous usability analytics notice */}
-        <div className="pt-3 border-t border-stone-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-stone-400">
-          <div className="flex items-start sm:items-center gap-2">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-            <span>
-              Privacy-first usability metrics: CivicBridge measures anonymous navigation, search quality, and page speed only—never names, emails, keystrokes, or precise location.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleToggleOptOut}
-            className="text-stone-300 hover:text-white underline text-[11px] font-medium whitespace-nowrap self-start sm:self-center cursor-pointer"
-          >
-            {optedOut ? 'Anonymous analytics paused (Resume)' : 'Pause anonymous analytics'}
-          </button>
+        <div className="pt-3 border-t border-stone-800/80 flex items-start sm:items-center gap-2 text-[11px] text-stone-400">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+          <span>
+            Privacy-first usability metrics: CivicBridge measures anonymous navigation, search quality, and page speed only—never names, emails, keystrokes, or precise location.
+          </span>
         </div>
 
         {/* Bottom copyright line with dynamic year and technology attribution */}
