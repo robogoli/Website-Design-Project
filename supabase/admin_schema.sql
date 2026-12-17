@@ -59,6 +59,8 @@ AS $$
     FROM public.admin_users au
     WHERE au.user_id = auth.uid()
       AND au.is_active = true
+      AND au.role = 'admin'
+      AND COALESCE((auth.jwt() ->> 'is_anonymous')::boolean, false) = false
   );
 $$;
 

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { CATEGORIES, COMMUNITY_EVENTS, COMMUNITY_RESOURCES } from '../data/mockData';
 import type { CommunityEvent, ResourceItem } from '../types';
+import {
+  applyVerificationToggleState,
+  createInitialResourceVerificationState,
+  resolveSubmittedVerificationMetadata
+} from '../components/admin/resources/ResourceForm';
 import {
   autocorrectQuery,
   getSearchSuggestions,
@@ -362,6 +369,244 @@ const tests: Array<{ name: string; run: () => void }> = [
 
       const homeRepairResults = searchResources('Home Repair');
       assert.ok(homeRepairResults.length >= 5, `Expected >= 5 Home Repair matches, got ${homeRepairResults.length}`);
+    }
+  },
+  {
+    name: '10. Baseline verification audit matches the exact 15 verified resources and marks events pending review',
+    run: () => {
+      assert.equal(COMMUNITY_RESOURCES.length, 274, 'Expected 274 baseline community resources');
+      assert.equal(COMMUNITY_EVENTS.length, 57, 'Expected 57 baseline community events');
+
+      const expectedVerifiedIds = [
+        'food-1',
+        'food-2',
+        'food-3',
+        'house-1',
+        'house-2',
+        'house-5',
+        'house-8',
+        'health-1',
+        'health-4',
+        'health-5',
+        'health-10',
+        'work-1',
+        'work-2',
+        'youth-2',
+        'youth-16'
+      ].sort();
+
+      const actualVerifiedIds = COMMUNITY_RESOURCES
+        .filter((r) => r.isVerified === true)
+        .map((r) => r.id)
+        .sort();
+      assert.deepEqual(actualVerifiedIds, expectedVerifiedIds, 'Only the 15 audited listings may carry isVerified: true');
+
+      const pendingResources = COMMUNITY_RESOURCES.filter((r) => r.isVerified !== true);
+      assert.equal(pendingResources.length, 259);
+      for (const item of pendingResources) {
+        assert.equal(item.isVerified, false, `Expected ${item.id} to have explicit isVerified: false`);
+        assert.equal(item.verificationDate, 'Verification pending', `Expected ${item.id} pending date`);
+        assert.ok(!item.sourceUrl, `Expected unverified ${item.id} not to retain synthetic sourceUrl`);
+      }
+
+      assert.equal(
+        COMMUNITY_EVENTS.filter((e) => e.isVerified === true).length,
+        0,
+        'Baseline events must remain unverified until organizer confirmation'
+      );
+      for (const evt of COMMUNITY_EVENTS) {
+        assert.equal(evt.isVerified, false, `Expected event ${evt.id} to have explicit isVerified: false`);
+        assert.equal(evt.verificationDate, 'Verification pending', `Expected event ${evt.id} pending date`);
+      }
+    }
+  },
+  {
+    name: '11. PO Boxes, out-of-county GA addresses, and valid Forsyth addresses classify into accurate districts',
+    run: () => {
+      const regionalResources = COMMUNITY_RESOURCES.filter((r) => r.district === 'Countywide / Regional');
+      assert.equal(regionalResources.length, 20, 'Expected 20 regional/PO-box listings in Countywide / Regional');
+
+      for (const item of COMMUNITY_RESOURCES) {
+        if (
+          /\bP\.?\s*O\.?\s*Box\b/i.test(item.address) ||
+          /\b(?:Atlanta|Gainesville|Oakwood|Dahlonega|Duluth),\s*GA\b/i.test(item.address)
+        ) {
+          assert.equal(
+            item.district,
+            'Countywide / Regional',
+            `Expected ${item.id} (${item.address}) to classify as Countywide / Regional`
+          );
+        }
+      }
+
+      const expectedDistricts: Array<[string, string]> = [
+        ['food-1', 'Central Cumming'],
+        ['food-2', 'East Forsyth'],
+        ['food-7', 'South Forsyth'],
+        ['food-10', 'North Forsyth'],
+        ['food-14', 'West Forsyth'],
+        ['house-1', 'Countywide / Regional']
+      ];
+      for (const [id, expectedDistrict] of expectedDistricts) {
+        const match = COMMUNITY_RESOURCES.find((r) => r.id === id);
+        assert.ok(match, `Expected baseline resource ${id} to exist`);
+        assert.equal(match.district, expectedDistrict, `Expected ${id} (${match.address}) in ${expectedDistrict}`);
+      }
+    }
+  },
+  {
+    name: '12. Verified tie-breaker & UI verification gating require explicit isVerified === true without fallbacks',
+    run: () => {
+      const base: ResourceItem = {
+        id: 'tie-test',
+        name: 'Community Pantry Program',
+        category: 'food',
+        categoryLabel: 'Food & Meals',
+        tagline: 'Local food groceries',
+        description: 'Weekly food distribution.',
+        address: '100 Main St, Cumming, GA',
+        district: 'Central Cumming',
+        phone: '(770) 555-0100',
+        hours: 'Mon 9am-5pm',
+        eligibility: 'Residents',
+        cost: 'Free',
+        languages: ['English'],
+        wheelchairAccessible: false,
+        transitAccessible: false,
+        keyServices: ['Food Pantry'],
+        intakeRequirements: [],
+        isEmergency: false,
+        isVerified: true
+      };
+
+      const scoreTrue = scoreResourceMatch({ ...base, isVerified: true }, 'pantry');
+      const scoreFalse = scoreResourceMatch({ ...base, isVerified: false }, 'pantry');
+      const scoreUndefined = scoreResourceMatch({ ...base, isVerified: undefined }, 'pantry');
+
+      assert.equal(scoreTrue - scoreFalse, 15, 'Verified true receives exact 15pt tie-breaker');
+      assert.equal(scoreFalse, scoreUndefined, 'isVerified: undefined must not receive verified bonus');
+
+      const chatbotSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CivicChatbot.tsx'), 'utf8');
+      const cardSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ResourceCard.tsx'), 'utf8');
+      const detailsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ResourceDetails.tsx'), 'utf8');
+      const eventsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/EventsSection.tsx'), 'utf8');
+
+      assert.match(chatbotSrc, /res\.isVerified === true[\s\S]*Pending Review/);
+      assert.match(cardSrc, /resource\.isVerified === true/);
+      assert.match(detailsSrc, /resource\.isVerified === true/);
+      assert.match(eventsSrc, /evt\.isVerified === true/);
+      assert.match(eventsSrc, /activeEvent\.isVerified === true/);
+
+      for (const [label, src] of [
+        ['CivicChatbot', chatbotSrc],
+        ['ResourceCard', cardSrc],
+        ['ResourceDetails', detailsSrc],
+        ['EventsSection', eventsSrc]
+      ]) {
+        assert.ok(!/isVerified\s*!==\s*false/.test(src), `${label} must not fall back to verified when isVerified is undefined`);
+      }
+    }
+  },
+  {
+    name: '13. "Countywide / Regional" appears consistently across public filters, events filters, and admin forms',
+    run: () => {
+      const filesWithRegional = [
+        'src/types/index.ts',
+        'src/App.tsx',
+        'src/components/EventsSection.tsx',
+        'src/components/admin/resources/ResourceFilters.tsx',
+        'src/components/admin/resources/ResourceForm.tsx',
+        'src/components/admin/events/EventForm.tsx'
+      ];
+      for (const relPath of filesWithRegional) {
+        const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+        assert.match(
+          src,
+          /'Countywide \/ Regional'/,
+          `Expected ${relPath} to include 'Countywide / Regional'`
+        );
+      }
+    }
+  },
+  {
+    name: '14. ResourceForm defaults unverified, clears verification metadata when toggled false, and never restores stale metadata',
+    run: () => {
+      // New resource defaults to unverified with empty verification metadata
+      const newDefault = createInitialResourceVerificationState(null);
+      assert.deepEqual(newDefault, {
+        isVerified: false,
+        verificationDate: '',
+        verificationSource: '',
+        sourceUrl: ''
+      });
+
+      // Unverified resource carrying stale metadata strips it on initialization
+      const unverifiedStale = createInitialResourceVerificationState({
+        isVerified: false,
+        verificationDate: 'Verification pending',
+        verificationSource: 'Stale Source',
+        sourceUrl: 'https://stale.example.org'
+      });
+      assert.deepEqual(unverifiedStale, {
+        isVerified: false,
+        verificationDate: '',
+        verificationSource: '',
+        sourceUrl: ''
+      });
+
+      // Toggling verified -> unverified clears verificationDate, verificationSource, and sourceUrl
+      const verifiedInitial = createInitialResourceVerificationState({
+        isVerified: true,
+        verificationDate: 'Verified Dec 8, 2026',
+        verificationSource: 'Forsyth County Municipal & 501(c)(3) Audit',
+        sourceUrl: 'https://www.theplaceofforsyth.org'
+      });
+      assert.equal(verifiedInitial.isVerified, true);
+
+      const afterUnverify = applyVerificationToggleState(verifiedInitial, false);
+      assert.deepEqual(afterUnverify, {
+        isVerified: false,
+        verificationDate: '',
+        verificationSource: '',
+        sourceUrl: ''
+      });
+
+      const submittedUnverified = resolveSubmittedVerificationMetadata(afterUnverify);
+      assert.deepEqual(submittedUnverified, {
+        isVerified: false,
+        verificationDate: undefined,
+        verificationSource: undefined,
+        sourceUrl: undefined
+      });
+
+      // Defensive submit guard even if unverified state somehow held stale strings
+      const forcedClearOnSubmit = resolveSubmittedVerificationMetadata({
+        isVerified: false,
+        verificationDate: 'Verified Dec 8, 2026',
+        verificationSource: 'Legacy Audit',
+        sourceUrl: 'https://legacy.example.org'
+      });
+      assert.deepEqual(forcedClearOnSubmit, {
+        isVerified: false,
+        verificationDate: undefined,
+        verificationSource: undefined,
+        sourceUrl: undefined
+      });
+
+      // Re-enabling verification does NOT restore previous verification metadata
+      const afterReVerify = applyVerificationToggleState(afterUnverify, true);
+      assert.deepEqual(afterReVerify, {
+        isVerified: true,
+        verificationDate: '',
+        verificationSource: '',
+        sourceUrl: ''
+      });
+
+      const submittedReVerified = resolveSubmittedVerificationMetadata(afterReVerify);
+      assert.equal(submittedReVerified.isVerified, true);
+      assert.match(submittedReVerified.verificationDate ?? '', /^Verified /);
+      assert.equal(submittedReVerified.verificationSource, undefined);
+      assert.equal(submittedReVerified.sourceUrl, undefined);
     }
   }
 ];

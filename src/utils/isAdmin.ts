@@ -63,8 +63,13 @@ export async function checkAdminAccess(): Promise<AdminAuthResult> {
 
   const matched = data as AdminUserRecord | null;
 
-  // Deny access unless an active matching user_id admin record exists
-  if (!matched || matched.user_id !== user.id || matched.is_active !== true) {
+  // Deny access unless an active matching user_id record with explicit admin role exists
+  if (
+    !matched ||
+    matched.user_id !== user.id ||
+    matched.is_active !== true ||
+    matched.role !== 'admin'
+  ) {
     return {
       isAdmin: false,
       user,

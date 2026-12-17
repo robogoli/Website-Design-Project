@@ -12,6 +12,7 @@ import {
   Phone,
   Info,
   ShieldCheck,
+  ShieldAlert,
   Star,
   Maximize2,
   Minimize2,
@@ -1181,10 +1182,17 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
                                       {res.categoryLabel}
                                     </span>
 
-                                    <span className="inline-flex items-center gap-0.5 text-[9.5px] text-emerald-800 font-mono font-medium">
-                                      <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
-                                      Verified
-                                    </span>
+                                    {res.isVerified === true ? (
+                                      <span className="inline-flex items-center gap-0.5 text-[9.5px] text-emerald-800 font-mono font-medium">
+                                        <ShieldCheck className="w-2.5 h-2.5 text-emerald-600" />
+                                        Verified
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-0.5 text-[9.5px] text-amber-800 font-mono font-medium">
+                                        <ShieldAlert className="w-2.5 h-2.5 text-amber-700" />
+                                        Pending Review
+                                      </span>
+                                    )}
                                   </div>
 
                                   <strong className="text-xs text-stone-900 block font-serif leading-tight mt-0.5">

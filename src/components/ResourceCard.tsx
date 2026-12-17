@@ -128,7 +128,7 @@ export const ResourceCard = memo(function ResourceCard({
         </section>
 
         {/* Verification status badge (Verified vs. Unverified / Pending Review) */}
-        {resource.isVerified !== false ? (
+        {resource.isVerified === true ? (
           <div className="mt-3 flex items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50/80 px-2.5 py-1 rounded-lg border border-emerald-200 font-mono">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span className="font-semibold">{resource.verificationDate || 'Verified Record'}</span>

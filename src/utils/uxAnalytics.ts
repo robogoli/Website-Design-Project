@@ -40,14 +40,91 @@ export interface AnalyticsTransport {
   ) => Promise<{ ok: boolean; tableMissing?: boolean }>;
 }
 
-// Scrub potential PII (emails, long phone numbers, SSNs) and bound length safely
+const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
+  session_start: new Set(['isReturningVisitor', 'viewportWidth', 'viewportHeight']),
+  session_heartbeat: new Set([
+    'activeDurationSec',
+    'currentPageActiveSec',
+    'pageVisitId',
+    'pagesVisitedCount',
+    'isReturningVisitor',
+    'clicksInSession'
+  ]),
+  page_view: new Set([
+    'isInitialLanding',
+    'isReturningVisitor',
+    'previousPage',
+    'pagesInSession',
+    'pageVisitId'
+  ]),
+  page_exit: new Set([
+    'activeDurationSec',
+    'pageVisitId',
+    'nextPage',
+    'totalActiveSessionSec',
+    'isUnload'
+  ]),
+  click: new Set(['label', 'targetType', 'domain', 'scope', 'queryLength']),
+  resource_open: new Set([
+    'title',
+    'categoryLabel',
+    'clicksBeforeOpen',
+    'stepsFromArrival',
+    'activeSecSinceArrival',
+    'fromSearch',
+    'searchQuery',
+    'resultPosition',
+    'source'
+  ]),
+  event_open: new Set([
+    'title',
+    'category',
+    'clicksBeforeOpen',
+    'stepsFromArrival',
+    'activeSecSinceArrival',
+    'fromSearch',
+    'searchQuery',
+    'resultPosition',
+    'source'
+  ]),
+  search: new Set([
+    'query',
+    'scope',
+    'resultsCount',
+    'isZeroResult',
+    'wasAutocorrected',
+    'completionTrigger'
+  ]),
+  search_result_click: new Set(['query', 'targetType', 'title', 'position']),
+  web_vital: new Set(['metric', 'value']),
+  page_performance: new Set(['loadTimeMs', 'ttfbMs', 'domInteractiveMs', 'isSlow']),
+  page_error: new Set(['message', 'source']),
+  broken_link: new Set(['href', 'reason']),
+  accessibility_audit: new Set([
+    'missingAlt',
+    'unlabeledButtons',
+    'unlabeledInputs',
+    'headingSkips',
+    'missingMainLandmark'
+  ]),
+  survey_response: new Set(['easyToUse', 'foundNeeded', 'focusTag'])
+};
+
+// Scrub potential PII (emails, phone numbers, SSNs, street addresses, PO Boxes, bearer/JWT tokens) and bound length safely
 export function sanitizeAnalyticsText(raw: string, maxLength = 80): string {
   if (!raw) return '';
   let cleaned = raw
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, '[redacted-token]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
     .replace(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g, '[redacted-phone]')
     .replace(/\b\d{10,15}\b/g, '[redacted-number]')
     .replace(/\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b/g, '[redacted-id]')
+    .replace(/\bP\.?\s*O\.?\s*Box\s+\d{1,6}\b/gi, '[redacted-address]')
+    .replace(
+      /\b\d{1,5}\s+[A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,3}\s+(?:St|Street|Rd|Road|Ave|Avenue|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Way|Cir|Circle|Pkwy|Parkway|Hwy|Highway|Pl|Place)\b\.?/gi,
+      '[redacted-address]'
+    )
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -55,6 +132,68 @@ export function sanitizeAnalyticsText(raw: string, maxLength = 80): string {
     cleaned = cleaned.slice(0, maxLength).trim();
   }
   return cleaned;
+}
+
+function sanitizeMetadataValue(value: unknown, depth = 0): unknown {
+  if (value === null) return null;
+  if (depth >= 2) return null;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') return sanitizeAnalyticsText(value, 140);
+
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 10)
+      .map((item) => sanitizeMetadataValue(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 20)) {
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      out[sanitizeAnalyticsText(k, 40)] = sanitizeMetadataValue(v, depth + 1);
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+// Enforce per-event allowlist, recursive PII scrubbing, and serialized byte-size cap <= 3500
+export function sanitizeAnalyticsMetadata(
+  eventType: UxEventType,
+  rawMetadata?: Record<string, unknown>
+): Record<string, unknown> {
+  if (!rawMetadata || typeof rawMetadata !== 'object' || Array.isArray(rawMetadata)) {
+    return {};
+  }
+
+  const allowed = ALLOWED_METADATA_KEYS[eventType] ?? new Set<string>();
+  const sanitized: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(rawMetadata)) {
+    if (!allowed.has(key)) continue;
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    const cleanVal = sanitizeMetadataValue(value, 0);
+    if (cleanVal !== undefined) {
+      sanitized[key] = cleanVal;
+    }
+  }
+
+  try {
+    if (JSON.stringify(sanitized).length <= 3500) {
+      return sanitized;
+    }
+    // Trim string values further if payload approaches size limit
+    const compact: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(sanitized)) {
+      compact[key] = typeof value === 'string' ? value.slice(0, 48) : value;
+    }
+    return JSON.stringify(compact).length <= 3500 ? compact : {};
+  } catch {
+    return {};
+  }
 }
 
 export function detectDeviceType(viewportWidth?: number, userAgent?: string): UxDeviceType {
@@ -327,7 +466,7 @@ export class UxAnalyticsTracker {
   }
 
   public initBrowserSession(initialPage = '/resources'): void {
-    if (typeof window === 'undefined' || this.initialized) return;
+    if (typeof window === 'undefined' || this.initialized || this.isDisabledFn()) return;
     this.initialized = true;
 
     this.resolveSessionMeta();
@@ -498,6 +637,8 @@ export class UxAnalyticsTracker {
       return false;
     }
 
+    const safeMetadata = sanitizeAnalyticsMetadata(params.eventType, params.metadata);
+
     const row: UxAnalyticsEventRow = {
       visitor_id: this.visitorId,
       session_id: this.sessionId,
@@ -507,7 +648,7 @@ export class UxAnalyticsTracker {
       event_id: params.eventId ? params.eventId.slice(0, 128) : null,
       device_type: detectDeviceType(),
       browser_family: detectBrowserFamily(),
-      metadata: params.metadata ?? {},
+      metadata: safeMetadata,
       created_at: new Date(this.now()).toISOString()
     };
 
@@ -519,7 +660,7 @@ export class UxAnalyticsTracker {
   }
 
   public startSession(initialPage = '/resources'): void {
-    if (this.sessionStarted) return;
+    if (this.sessionStarted || this.isDisabledFn()) return;
     this.sessionStarted = true;
     this.pagesVisited = [initialPage];
     const stats = this.activeTracker.getStats(this.now());
@@ -565,6 +706,7 @@ export class UxAnalyticsTracker {
   }
 
   public trackPageChange(nextPage: string): void {
+    if (this.isDisabledFn()) return;
     if (!this.sessionStarted) {
       this.startSession(nextPage);
       return;
@@ -619,6 +761,7 @@ export class UxAnalyticsTracker {
     eventId?: string;
     extraMetadata?: Record<string, unknown>;
   }): void {
+    if (this.isDisabledFn()) return;
     const now = this.now();
     this.activeTracker.recordInteraction(now);
     if (params.targetType !== 'search_input') {
@@ -635,9 +778,9 @@ export class UxAnalyticsTracker {
       dedupeKey: `click|${this.sessionId}|${pagePath}|${params.targetType}|${safeLabel}|${params.resourceId ?? params.eventId ?? ''}`,
       cooldownMs: params.targetType === 'search_input' ? 4500 : 300,
       metadata: {
+        ...(params.extraMetadata ?? {}),
         label: safeLabel,
-        targetType: params.targetType,
-        ...(params.extraMetadata ?? {})
+        targetType: params.targetType
       }
     });
 
@@ -650,6 +793,10 @@ export class UxAnalyticsTracker {
     scope: 'resources' | 'events';
     pagePath?: string;
   }): void {
+    if (this.isDisabledFn()) {
+      this.clearPendingSearch();
+      return;
+    }
     const clean = sanitizeAnalyticsText(params.query, 80).trim();
     if (!clean) {
       this.clearPendingSearch();
@@ -716,6 +863,7 @@ export class UxAnalyticsTracker {
     searchResultsCount?: number;
     resultPosition?: number;
   }): void {
+    if (this.isDisabledFn()) return;
     const now = this.now();
     this.activeTracker.recordInteraction(now);
     const stats = this.activeTracker.getStats(now);
@@ -785,6 +933,7 @@ export class UxAnalyticsTracker {
     searchResultsCount?: number;
     resultPosition?: number;
   }): void {
+    if (this.isDisabledFn()) return;
     const now = this.now();
     this.activeTracker.recordInteraction(now);
     const stats = this.activeTracker.getStats(now);
@@ -853,6 +1002,7 @@ export class UxAnalyticsTracker {
     resultPosition?: number;
     pagePath?: string;
   }): void {
+    if (this.isDisabledFn()) return;
     const cleanQuery = params.searchQuery
       ? sanitizeAnalyticsText(params.searchQuery, 80).toLowerCase()
       : '';
@@ -882,6 +1032,10 @@ export class UxAnalyticsTracker {
     wasAutocorrected?: boolean;
     pagePath?: string;
   }): void {
+    if (this.isDisabledFn()) {
+      this.clearPendingSearch();
+      return;
+    }
     const clean = sanitizeAnalyticsText(params.query, 80).toLowerCase();
     this.pendingSearchDraft = clean ? { ...params, query: clean } : null;
 
@@ -921,6 +1075,10 @@ export class UxAnalyticsTracker {
       this.searchTimer = null;
     }
     this.pendingSearchDraft = null;
+    if (this.isDisabledFn()) {
+      this.lastSearch = null;
+      return false;
+    }
 
     const clean = sanitizeAnalyticsText(params.query, 80).toLowerCase();
     if (!clean || clean.length < 2) {
@@ -974,6 +1132,7 @@ export class UxAnalyticsTracker {
     focusTag?: string;
     pagePath?: string;
   }): void {
+    if (this.isDisabledFn()) return;
     const pagePath = params.pagePath ?? this.activeTracker.getStats(this.now()).currentPage;
     this.enqueue({
       eventType: 'survey_response',
@@ -990,6 +1149,7 @@ export class UxAnalyticsTracker {
   }
 
   public trackPageError(message: string, source = 'runtime', pagePath?: string): void {
+    if (this.isDisabledFn()) return;
     const stats = this.activeTracker.getStats(this.now());
     const cleanMsg = sanitizeAnalyticsText(message, 140) || 'Unknown error';
     this.enqueue({
@@ -1005,7 +1165,7 @@ export class UxAnalyticsTracker {
   }
 
   public emitHeartbeatIfChanged(force = false): void {
-    if (!this.sessionStarted) return;
+    if (!this.sessionStarted || this.isDisabledFn()) return;
     const stats = this.activeTracker.getStats(this.now());
     if (!force && stats.totalActiveSec <= this.lastReportedActiveSec) return;
     this.lastReportedActiveSec = stats.totalActiveSec;
@@ -1027,7 +1187,7 @@ export class UxAnalyticsTracker {
   }
 
   public runClientAccessibilityAudit(pagePath: string): void {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (this.isDisabledFn() || typeof document === 'undefined' || typeof window === 'undefined') return;
     if (this.auditedPages.has(pagePath)) return;
 
     if (this.auditTimer !== null) {
@@ -1037,6 +1197,7 @@ export class UxAnalyticsTracker {
 
     this.auditTimer = window.setTimeout(() => {
       this.auditTimer = null;
+      if (this.isDisabledFn()) return;
       const currentStats = this.activeTracker.getStats(this.now());
       if (currentStats.currentPage !== pagePath || this.auditedPages.has(pagePath)) {
         return;
@@ -1113,7 +1274,7 @@ export class UxAnalyticsTracker {
   }
 
   public checkInternalLinks(pagePath: string): void {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (this.isDisabledFn() || typeof document === 'undefined' || typeof window === 'undefined') return;
     if (this.linkCheckTimer !== null) {
       window.clearTimeout(this.linkCheckTimer);
       this.linkCheckTimer = null;
@@ -1121,6 +1282,7 @@ export class UxAnalyticsTracker {
 
     this.linkCheckTimer = window.setTimeout(() => {
       this.linkCheckTimer = null;
+      if (this.isDisabledFn()) return;
       const currentStats = this.activeTracker.getStats(this.now());
       if (currentStats.currentPage !== pagePath) return;
 
@@ -1166,6 +1328,10 @@ export class UxAnalyticsTracker {
   private deferredVitals = new Map<'LCP' | 'INP' | 'CLS', { value: number; pagePath: string }>();
 
   private flushDeferredVitals(): void {
+    if (this.isDisabledFn()) {
+      this.deferredVitals.clear();
+      return;
+    }
     for (const [metric, entry] of this.deferredVitals.entries()) {
       this.reportWebVital(metric, entry.value, entry.pagePath);
     }
@@ -1173,10 +1339,12 @@ export class UxAnalyticsTracker {
   }
 
   private capturePerformanceAndVitals(initialPage: string): void {
-    if (typeof window === 'undefined' || typeof performance === 'undefined') return;
+    if (this.isDisabledFn() || typeof window === 'undefined' || typeof performance === 'undefined') return;
 
+    let navTimer: number | null = null;
     const recordNavTiming = () => {
-      if (this.performanceCaptured) return;
+      navTimer = null;
+      if (this.performanceCaptured || this.isDisabledFn()) return;
       const entries = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
       const nav = entries[0];
       if (!nav) return;
@@ -1207,10 +1375,20 @@ export class UxAnalyticsTracker {
     };
 
     if (document.readyState === 'complete') {
-      window.setTimeout(recordNavTiming, 100);
+      navTimer = window.setTimeout(recordNavTiming, 100);
+      this.cleanupListeners.push(() => {
+        if (navTimer !== null) window.clearTimeout(navTimer);
+      });
     } else {
-      const onLoad = () => window.setTimeout(recordNavTiming, 100);
+      const onLoad = () => {
+        if (this.isDisabledFn()) return;
+        navTimer = window.setTimeout(recordNavTiming, 100);
+      };
       window.addEventListener('load', onLoad, { once: true });
+      this.cleanupListeners.push(() => {
+        window.removeEventListener('load', onLoad);
+        if (navTimer !== null) window.clearTimeout(navTimer);
+      });
     }
 
     if (typeof PerformanceObserver === 'undefined') return;
@@ -1220,7 +1398,10 @@ export class UxAnalyticsTracker {
       callback: (entries: PerformanceEntry[]) => void
     ) => {
       try {
-        const observer = new PerformanceObserver((list) => callback(list.getEntries()));
+        const observer = new PerformanceObserver((list) => {
+          if (this.isDisabledFn()) return;
+          callback(list.getEntries());
+        });
         observer.observe(init);
         this.cleanupListeners.push(() => observer.disconnect());
       } catch {
@@ -1306,15 +1487,19 @@ export class UxAnalyticsTracker {
   }
 
   private attachBrowserObservers(initialPage: string): void {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (this.isDisabledFn() || typeof window === 'undefined' || typeof document === 'undefined') return;
 
-    const onActivity = () => this.activeTracker.recordInteraction(this.now());
+    const onActivity = () => {
+      if (this.isDisabledFn()) return;
+      this.activeTracker.recordInteraction(this.now());
+    };
     const activityEvents = ['pointerdown', 'keydown', 'scroll', 'touchstart', 'click'] as const;
     for (const evt of activityEvents) {
       window.addEventListener(evt, onActivity, { passive: true });
     }
 
     const onVisibility = () => {
+      if (this.isDisabledFn()) return;
       const visible = document.visibilityState === 'visible';
       this.activeTracker.setVisibility(visible, this.now());
       if (!visible) {
@@ -1326,6 +1511,7 @@ export class UxAnalyticsTracker {
     document.addEventListener('visibilitychange', onVisibility);
 
     const onPageHide = () => {
+      if (this.isDisabledFn()) return;
       this.flushDeferredVitals();
       const stats = this.activeTracker.getStats(this.now());
       this.enqueue({
@@ -1346,9 +1532,11 @@ export class UxAnalyticsTracker {
     window.addEventListener('pagehide', onPageHide);
 
     const onError = (event: ErrorEvent) => {
+      if (this.isDisabledFn()) return;
       this.trackPageError(event.message || 'Unhandled script error', 'window.error');
     };
     const onRejection = (event: PromiseRejectionEvent) => {
+      if (this.isDisabledFn()) return;
       const reason =
         event.reason instanceof Error
           ? event.reason.message
@@ -1384,6 +1572,10 @@ export class UxAnalyticsTracker {
   }
 
   public async flush(keepalive = false): Promise<number> {
+    if (this.isDisabledFn()) {
+      this.queue = [];
+      return 0;
+    }
     if (this.pendingFlushPromise && !keepalive) {
       return this.pendingFlushPromise;
     }
@@ -1424,6 +1616,41 @@ export class UxAnalyticsTracker {
     })();
 
     return this.pendingFlushPromise;
+  }
+
+  public optOutAndClear(): void {
+    setAnalyticsOptedOut(true);
+    this.queue = [];
+    this.deferredVitals.clear();
+    this.recentDedupe.clear();
+    this.pendingSearchDraft = null;
+    this.lastSearch = null;
+    this.sessionStarted = false;
+    this.reportedVitals.clear();
+    this.auditedPages.clear();
+    this.destroy();
+
+    if (typeof window !== 'undefined') {
+      const keysToRemove = [
+        FIRST_SEEN_STORAGE_KEY,
+        LAST_SESSION_STORAGE_KEY,
+        SESSION_START_SENT_KEY,
+        FALLBACK_VISITOR_ID_KEY,
+        'civicbridge_ux_survey_last_at'
+      ];
+      for (const key of keysToRemove) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {
+          // Ignore storage removal errors
+        }
+        try {
+          window.sessionStorage.removeItem(key);
+        } catch {
+          // Ignore storage removal errors
+        }
+      }
+    }
   }
 
   public destroy(): void {

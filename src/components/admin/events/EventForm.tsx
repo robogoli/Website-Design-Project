@@ -20,7 +20,8 @@ const DISTRICT_OPTIONS: Exclude<DistrictType, 'all'>[] = [
   'North Forsyth',
   'South Forsyth',
   'East Forsyth',
-  'West Forsyth'
+  'West Forsyth',
+  'Countywide / Regional'
 ];
 
 // Validate optional registration URLs to prevent unsafe schemes
@@ -70,7 +71,7 @@ export const EventForm: React.FC<EventFormProps> = ({
   const [childcareAvailable, setChildcareAvailable] = useState(
     initialEvent?.childcareAvailable ?? false
   );
-  const [isVerified, setIsVerified] = useState(initialEvent?.isVerified ?? true);
+  const [isVerified, setIsVerified] = useState(initialEvent?.isVerified ?? false);
   const [published, setPublished] = useState(initialEvent?.published ?? true);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -128,7 +129,9 @@ export const EventForm: React.FC<EventFormProps> = ({
       verificationDate: isVerified
         ? initialEvent?.verificationDate || formatVerificationStamp()
         : undefined,
-      verificationSource: initialEvent?.verificationSource || 'CivicBridge Admin Review',
+      verificationSource: isVerified
+        ? initialEvent?.verificationSource || 'CivicBridge Admin Review'
+        : undefined,
       published
     };
 

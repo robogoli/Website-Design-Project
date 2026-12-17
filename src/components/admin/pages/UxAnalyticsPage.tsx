@@ -165,6 +165,8 @@ export const UxAnalyticsPage: React.FC<UxAnalyticsPageProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isTableMissing, setIsTableMissing] = useState(!tableReady);
   const [fetchError, setFetchError] = useState('');
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [truncatedLimit, setTruncatedLimit] = useState(15000);
   const [inspectedListing, setInspectedListing] = useState<{
     kind: 'resource' | 'event';
     item: UxListingEngagementStat;
@@ -182,6 +184,8 @@ export const UxAnalyticsPage: React.FC<UxAnalyticsPageProps> = ({
       const result = await fetchUxAnalyticsEvents({ startIso, endIso });
       setIsTableMissing(result.tableMissing);
       setRawEvents(result.events);
+      setIsTruncated(result.truncated);
+      setTruncatedLimit(result.maxRows);
     } catch (err) {
       setFetchError(err instanceof Error ? err.message : 'Unable to load UX analytics events.');
     } finally {
@@ -325,6 +329,23 @@ export const UxAnalyticsPage: React.FC<UxAnalyticsPageProps> = ({
       {fetchError && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs">
           {fetchError}
+        </div>
+      )}
+
+      {isTruncated && (
+        <div
+          role="status"
+          className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="text-xs sm:text-sm space-y-1">
+            <p className="font-semibold">
+              Showing the most recent {truncatedLimit.toLocaleString()} telemetry events for this date range.
+            </p>
+            <p className="text-amber-900/85">
+              Older events beyond this limit are excluded to keep loading fast. Narrow the time period filter for exact counts across high-traffic ranges.
+            </p>
+          </div>
         </div>
       )}
 
@@ -1248,10 +1269,10 @@ export const UxAnalyticsPage: React.FC<UxAnalyticsPageProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <h3 className="text-base font-bold font-serif text-stone-900">
-                      Accessibility Checkup
+                      Automated DOM Accessibility Checkup
                     </h3>
                     <p className="text-xs text-stone-500">
-                      Automatically checks pages for missing labels or structure that could block screen-reader or keyboard users.
+                      Inspects basic DOM attributes (image alt text, control labels, heading order, and main landmark); does not replace manual color-contrast or screen-reader WCAG testing.
                     </p>
                   </div>
                   <HealthStatusBadge status={adminOverview.accessibilityStatus} />
@@ -2034,9 +2055,14 @@ export const UxAnalyticsPage: React.FC<UxAnalyticsPageProps> = ({
                   </div>
 
                   <div className="space-y-2 pt-2 border-t border-stone-100">
-                    <h4 className="text-xs font-mono uppercase text-stone-600 font-semibold">
-                      Automated Accessibility Audit Checks ({summary.usabilityMetrics.accessibilityAuditsCount} scans)
-                    </h4>
+                    <div>
+                      <h4 className="text-xs font-mono uppercase text-stone-600 font-semibold">
+                        Automated DOM Accessibility Checks ({summary.usabilityMetrics.accessibilityAuditsCount} scans)
+                      </h4>
+                      <p className="text-[11px] text-stone-500 mt-0.5">
+                        Checks alt text, labels, heading hierarchy, and &lt;main&gt; landmark; does not replace manual contrast or screen-reader WCAG audits.
+                      </p>
+                    </div>
                     {summary.usabilityMetrics.accessibilityIssues.length > 0 ? (
                       <ul className="divide-y divide-stone-100 text-xs">
                         {summary.usabilityMetrics.accessibilityIssues.map((chk) => (

@@ -29,7 +29,8 @@ export type DistrictType =
   | 'North Forsyth'
   | 'South Forsyth'
   | 'East Forsyth'
-  | 'West Forsyth';
+  | 'West Forsyth'
+  | 'Countywide / Regional';
 
 // Complete structured data model for a single community resource listing
 export interface ResourceItem {

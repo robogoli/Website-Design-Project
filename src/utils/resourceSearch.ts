@@ -874,7 +874,7 @@ function scoreSearchableItem(fields: SearchableFields, query: string): number {
     ? 600
     : 0;
 
-  const verifiedTieBreaker = fields.isVerified !== false ? 15 : 0;
+  const verifiedTieBreaker = fields.isVerified === true ? 15 : 0;
 
   return Math.max(
     1,

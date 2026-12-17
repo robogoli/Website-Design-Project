@@ -59,6 +59,11 @@ export const UsabilitySurvey: React.FC<UsabilitySurveyProps> = ({ currentPage })
     setDismissed(true);
   };
 
+  const handleOptOut = () => {
+    uxAnalytics.optOutAndClear();
+    setDismissed(true);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!easyToUse || !foundNeeded) return;
@@ -202,6 +207,17 @@ export const UsabilitySurvey: React.FC<UsabilitySurveyProps> = ({ currentPage })
                 </button>
               </div>
             )}
+
+            <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2 flex-wrap text-[11px] text-stone-500">
+              <span>Telemetry excludes personal identifiers and pauses on idle or background tabs.</span>
+              <button
+                type="button"
+                onClick={handleOptOut}
+                className="text-stone-600 hover:text-stone-900 underline cursor-pointer font-medium"
+              >
+                Opt out of anonymous analytics
+              </button>
+            </div>
           </form>
         )}
       </div>

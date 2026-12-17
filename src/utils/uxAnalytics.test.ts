@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   ActiveTimeTracker,
+  isAnalyticsOptedOut,
+  sanitizeAnalyticsMetadata,
   sanitizeAnalyticsText,
   UxAnalyticsTracker
 } from './uxAnalytics';
@@ -657,7 +659,238 @@ async function runTests() {
     assert.equal(resStat.totalActiveTimeSec, 75, 'Both 15s and 60s concurrent visits must sum cleanly without overwriting');
   }
 
-  console.log('All 11 CivicBridge UX Analytics test suites passed!');
+  // 12. Strict PII scrubbing (addresses, PO Boxes, tokens, auth fields) & per-event metadata depth/size/allowlist
+  {
+    assert.equal(
+      sanitizeAnalyticsText('Visit 123 Peachtree Industrial Blvd or P.O. Box 456'),
+      'Visit [redacted-address] or [redacted-address]'
+    );
+    assert.equal(
+      sanitizeAnalyticsText('Auth Bearer abcdef.123456 and eyJhbGciOiJI.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature'),
+      'Auth [redacted-token] and [redacted-token]'
+    );
+
+    // Strip disallowed keys, auth fields, and truncate depth >= 2 nested values
+    const safeClick = sanitizeAnalyticsMetadata('click', {
+      label: { level1: { level2: 'deep-secret-value' }, ok: 'safe' },
+      targetType: 'resource',
+      domain: 'example.org',
+      password: 'Password123!',
+      accessToken: 'tok_secret',
+      authorization: 'Bearer secret',
+      cookie: 'sid=123',
+      injectedKey: 'should-be-dropped'
+    });
+    assert.deepEqual(safeClick, {
+      label: { level1: { level2: null }, ok: 'safe' },
+      targetType: 'resource',
+      domain: 'example.org'
+    });
+    const safeClickRecord = safeClick as Record<string, unknown>;
+    assert.equal(safeClickRecord.password, undefined);
+    assert.equal(safeClickRecord.accessToken, undefined);
+    assert.equal(safeClickRecord.authorization, undefined);
+    assert.equal(safeClickRecord.cookie, undefined);
+    assert.equal(safeClickRecord.injectedKey, undefined);
+
+    // Oversized strings and oversized object payloads stay strictly bounded <= 3500 bytes
+    const oversized = sanitizeAnalyticsMetadata('search', {
+      query: 'food '.repeat(120),
+      scope: 'resources',
+      resultsCount: 4,
+      malicious: 'dropped'
+    });
+    assert.equal(oversized.malicious, undefined);
+    assert.equal(oversized.scope, 'resources');
+    assert.equal(oversized.resultsCount, 4);
+    assert.ok(typeof oversized.query === 'string' && oversized.query.length <= 140);
+
+    const hugeNested = sanitizeAnalyticsMetadata('resource_open', {
+      title: 'Test Resource',
+      categoryLabel: Array.from({ length: 15 }, (_, idx) => `${idx}-` + 'x'.repeat(200)),
+      source: Array.from({ length: 15 }, (_, idx) => ({ nested: `${idx}-` + 'y'.repeat(200) })),
+      clicksBeforeOpen: 1,
+      searchQuery: 'pantry'
+    });
+    assert.ok(JSON.stringify(hugeNested).length <= 3500, 'Serialized metadata must remain <= 3500 bytes');
+    assert.ok(Array.isArray(hugeNested.categoryLabel) && hugeNested.categoryLabel.length === 10, 'Arrays capped at 10 items');
+
+    // Caller label & targetType must overwrite colliding extraMetadata fields
+    const sent: UxAnalyticsEventRow[] = [];
+    const tracker = new UxAnalyticsTracker({
+      now: () => 8_000_000,
+      isDisabled: () => false,
+      transport: {
+        async insertEvents(events) {
+          sent.push(...events);
+          return { ok: true };
+        }
+      }
+    });
+    tracker.setVisitorContextForTest({
+      visitorId: 'vis_meta',
+      sessionId: 'sess_meta',
+      isReturningVisitor: false
+    });
+    tracker.trackClick({
+      label: 'Official Site',
+      targetType: 'external_link',
+      pagePath: '/resources',
+      extraMetadata: {
+        label: 'SPOOFED',
+        targetType: 'spoofed',
+        domain: 'forsyth.example.org',
+        authorization: 'Bearer spoof',
+        disallowedField: 'drop-me'
+      }
+    });
+    await tracker.flush();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].metadata.label, 'Official Site');
+    assert.equal(sent[0].metadata.targetType, 'external_link');
+    assert.equal(sent[0].metadata.domain, 'forsyth.example.org');
+    assert.equal(sent[0].metadata.authorization, undefined);
+    assert.equal(sent[0].metadata.disallowedField, undefined);
+  }
+
+  // 13. Analytics opt-out purges queued events, detaches unload/visibility listeners, and blocks all future tracking
+  {
+    const localMap = new Map<string, string>([
+      ['civicbridge_visitor_first_seen', '2026-12-01'],
+      ['civicbridge_ux_session_meta', '{}'],
+      ['civicbridge_ux_anon_id', 'vis_old'],
+      ['unrelated_key', 'keep-me']
+    ]);
+    const sessionMap = new Map<string, string>([
+      ['civicbridge_ux_session_start_sent', '1'],
+      ['unrelated_session_key', 'keep-me']
+    ]);
+    const makeStorage = (store: Map<string, string>) => ({
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k)
+    });
+
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    const addListener = (map: Map<string, Set<EventListener>>) => (evt: string, fn: EventListener) => {
+      if (!map.has(evt)) map.set(evt, new Set());
+      map.get(evt)!.add(fn);
+    };
+    const removeListener = (map: Map<string, Set<EventListener>>) => (evt: string, fn: EventListener) => {
+      map.get(evt)?.delete(fn);
+    };
+
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    const originalDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: makeStorage(localMap),
+      sessionStorage: makeStorage(sessionMap),
+      innerWidth: 1280,
+      addEventListener: addListener(windowListeners),
+      removeEventListener: removeListener(windowListeners),
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {}
+    };
+    (globalThis as { document?: unknown }).document = {
+      visibilityState: 'visible',
+      readyState: 'complete',
+      addEventListener: addListener(docListeners),
+      removeEventListener: removeListener(docListeners)
+    };
+
+    try {
+      const transmitted: UxAnalyticsEventRow[] = [];
+      const tracker = new UxAnalyticsTracker({
+        now: () => 9_000_000,
+        isDisabled: () => isAnalyticsOptedOut(),
+        transport: {
+          async insertEvents(events) {
+            transmitted.push(...events);
+            return { ok: true };
+          }
+        }
+      });
+      tracker.setVisitorContextForTest({
+        visitorId: 'vis_opt',
+        sessionId: 'sess_opt',
+        isReturningVisitor: false
+      });
+      tracker.initBrowserSession('/resources');
+      await new Promise((r) => setTimeout(r, 0));
+      assert.ok(tracker.getQueueLength() > 0, 'Queue populated before opt-out');
+      assert.equal(windowListeners.get('pagehide')?.size ?? 0, 1, 'pagehide listener attached before opt-out');
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 1, 'visibilitychange listener attached before opt-out');
+
+      const pageHideCallbacks = Array.from(windowListeners.get('pagehide') ?? []);
+      const visibilityCallbacks = Array.from(docListeners.get('visibilitychange') ?? []);
+
+      tracker.optOutAndClear();
+      assert.equal(isAnalyticsOptedOut(), true, 'Opt-out preference persisted');
+      assert.equal(tracker.getQueueLength(), 0, 'Opt-out must purge queued events');
+      assert.equal(windowListeners.get('pagehide')?.size ?? 0, 0, 'Opt-out detaches pagehide unload handler');
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0, 'Opt-out detaches visibilitychange handler');
+      assert.equal(localMap.has('civicbridge_visitor_first_seen'), false);
+      assert.equal(localMap.has('civicbridge_ux_session_meta'), false);
+      assert.equal(localMap.has('civicbridge_ux_anon_id'), false);
+      assert.equal(sessionMap.has('civicbridge_ux_session_start_sent'), false);
+      assert.equal(localMap.get('unrelated_key'), 'keep-me');
+
+      // Simulate post-opt-out tracking calls and even stale unload/visibility invocations
+      tracker.startSession('/events');
+      tracker.trackPageChange('/feedback');
+      tracker.trackClick({ label: 'Should Not Enqueue', targetType: 'ui', pagePath: '/events' });
+      tracker.trackSearchInput({ query: 'food', scope: 'resources' });
+      tracker.scheduleSearchTrack({ query: 'pantry', scope: 'resources', resultsCount: 3 });
+      tracker.trackCompletedSearch({ query: 'pantry', scope: 'resources', resultsCount: 3, trigger: 'enter' });
+      tracker.trackResourceOpen({ resourceId: 'food-1', title: 'The Place' });
+      tracker.trackEventOpen({ eventId: 'evt-1', title: 'Event' });
+      tracker.trackSurveyResponse({ easyToUse: 'yes', foundNeeded: 'yes' });
+      tracker.trackPageError('test error');
+      tracker.emitHeartbeatIfChanged(true);
+      (globalThis as { document: { visibilityState: string } }).document.visibilityState = 'hidden';
+      for (const cb of [...pageHideCallbacks, ...visibilityCallbacks]) {
+        cb({} as Event);
+      }
+      const sentAfterOptOut = await tracker.flush(true);
+
+      assert.equal(tracker.getQueueLength(), 0, 'Post-opt-out actions and unload callbacks must not enqueue');
+      assert.equal(sentAfterOptOut, 0, 'Post-opt-out flush must send 0 events');
+      assert.equal(transmitted.length, 0, 'Zero telemetry transmitted after opt-out');
+      assert.equal(localMap.has('civicbridge_ux_session_meta'), false, 'Post-opt-out calls must not re-write session metadata');
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = originalWindow;
+      }
+      if (originalDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = originalDocument;
+      }
+    }
+  }
+
+  // 14. Admin authorization, SQL anonymous-session rejection, truncation banner, and survey opt-out contracts
+  {
+    const isAdminSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/isAdmin.ts'), 'utf8');
+    const adminSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/admin_schema.sql'), 'utf8');
+    const adminApiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/adminApi.ts'), 'utf8');
+    const uxPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/admin/pages/UxAnalyticsPage.tsx'), 'utf8');
+    const surveySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/UsabilitySurvey.tsx'), 'utf8');
+
+    assert.match(isAdminSrc, /matched\.role\s*!==\s*'admin'/, 'Client admin verification must enforce role === "admin"');
+    assert.match(adminSql, /au\.role\s*=\s*'admin'/, 'SQL is_admin() must enforce role = "admin"');
+    assert.match(adminSql, /is_anonymous[\s\S]*false/, 'SQL is_admin() must reject anonymous auth sessions');
+    assert.match(adminApiSrc, /truncated:\s*boolean/, 'fetchUxAnalyticsEvents must return truncation flag');
+    assert.match(uxPageSrc, /isTruncated/, 'UxAnalyticsPage must surface telemetry truncation banner');
+    assert.match(surveySrc, /optOutAndClear/, 'UsabilitySurvey must expose analytics opt-out action');
+  }
+
+  console.log('All 14 CivicBridge UX Analytics test suites passed!');
 }
 
 runTests().catch((err) => {

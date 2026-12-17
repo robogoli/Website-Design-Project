@@ -78,7 +78,7 @@ export const CallPromptModal: React.FC<CallPromptModalProps> = ({
             <div className="space-y-1">
               <p className="font-semibold text-stone-900">
                 {isMobile
-                  ? 'Your smartphone dialer will open with this verified number.'
+                  ? 'Your smartphone dialer will open with this listed number.'
                   : 'Desktop Browser Notice:'}
               </p>
               <p className="text-[11.5px] text-stone-600">

@@ -860,20 +860,27 @@ export async function fetchUxAnalyticsEvents(params?: {
   startIso?: string | null;
   endIso?: string | null;
   maxRows?: number;
-}): Promise<{ events: UxAnalyticsEventRow[]; tableMissing: boolean }> {
+}): Promise<{
+  events: UxAnalyticsEventRow[];
+  tableMissing: boolean;
+  truncated: boolean;
+  maxRows: number;
+}> {
   const pageSize = 1000;
   const maxRows = params?.maxRows ?? 15000;
   const allRows: UxAnalyticsEventRow[] = [];
   let offset = 0;
+  let truncated = false;
 
-  while (offset < maxRows) {
+  while (allRows.length < maxRows) {
+    const batchTarget = Math.min(pageSize, maxRows - allRows.length);
     let query = supabase
       .from('analytics_events')
       .select(
         'id, visitor_id, session_id, event_type, page_path, resource_id, event_id, device_type, browser_family, metadata, created_at'
       )
       .order('created_at', { ascending: false })
-      .range(offset, offset + pageSize - 1);
+      .range(offset, offset + batchTarget - 1);
 
     if (params?.startIso) {
       query = query.gte('created_at', params.startIso);
@@ -885,17 +892,37 @@ export async function fetchUxAnalyticsEvents(params?: {
     const { data, error } = await query;
     if (error) {
       if (isMissingTableError(error)) {
-        return { events: [], tableMissing: true };
+        return { events: [], tableMissing: true, truncated: false, maxRows };
       }
       throw error;
     }
 
     const rows = (data ?? []) as UxAnalyticsEventRow[];
     allRows.push(...rows);
-    if (rows.length < pageSize) break;
-    offset += pageSize;
+    if (rows.length < batchTarget) break;
+    offset += rows.length;
   }
 
-  return { events: allRows, tableMissing: false };
+  if (allRows.length >= maxRows) {
+    let probeQuery = supabase
+      .from('analytics_events')
+      .select('id')
+      .order('created_at', { ascending: false })
+      .range(offset, offset);
+
+    if (params?.startIso) {
+      probeQuery = probeQuery.gte('created_at', params.startIso);
+    }
+    if (params?.endIso) {
+      probeQuery = probeQuery.lte('created_at', params.endIso);
+    }
+
+    const { data: probeData, error: probeError } = await probeQuery;
+    if (!probeError && (probeData?.length ?? 0) > 0) {
+      truncated = true;
+    }
+  }
+
+  return { events: allRows, tableMissing: false, truncated, maxRows };
 }
 

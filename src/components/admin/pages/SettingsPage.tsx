@@ -276,7 +276,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="space-y-3 pt-2 border-t border-stone-100">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-stone-500">
-              Syncs all verified baseline resources and events from the static directory into Supabase without touching community feedback or overwriting newer custom IDs.
+              Syncs all baseline resources and events (15 individually verified, 259 pending review, and 57 baseline events) into Supabase without touching community feedback or overwriting newer custom IDs.
             </p>
             <button
               type="button"

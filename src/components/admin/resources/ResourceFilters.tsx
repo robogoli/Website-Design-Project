@@ -27,7 +27,8 @@ const DISTRICTS: Array<DistrictType | 'all'> = [
   'North Forsyth',
   'South Forsyth',
   'East Forsyth',
-  'West Forsyth'
+  'West Forsyth',
+  'Countywide / Regional'
 ];
 
 // Filter toolbar for searching and slicing CivicBridge community resources

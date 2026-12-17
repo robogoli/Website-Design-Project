@@ -29,7 +29,8 @@ const DISTRICT_OPTIONS: Exclude<DistrictType, 'all'>[] = [
   'North Forsyth',
   'South Forsyth',
   'East Forsyth',
-  'West Forsyth'
+  'West Forsyth',
+  'Countywide / Regional'
 ];
 
 // Validate optional external HTTP/HTTPS URLs to prevent unsafe schemes
@@ -43,6 +44,68 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
+export interface ResourceVerificationState {
+  isVerified: boolean;
+  verificationDate: string;
+  verificationSource: string;
+  sourceUrl: string;
+}
+
+export function createInitialResourceVerificationState(
+  initialResource?: Pick<
+    AdminResourceRecord,
+    'isVerified' | 'verificationDate' | 'verificationSource' | 'sourceUrl'
+  > | null
+): ResourceVerificationState {
+  const isVerified = initialResource?.isVerified === true;
+  return {
+    isVerified,
+    verificationDate: isVerified ? (initialResource?.verificationDate ?? '') : '',
+    verificationSource: isVerified ? (initialResource?.verificationSource ?? '') : '',
+    sourceUrl: isVerified ? (initialResource?.sourceUrl ?? '') : ''
+  };
+}
+
+export function applyVerificationToggleState(
+  current: ResourceVerificationState,
+  nextVerified: boolean
+): ResourceVerificationState {
+  if (!nextVerified) {
+    return {
+      isVerified: false,
+      verificationDate: '',
+      verificationSource: '',
+      sourceUrl: ''
+    };
+  }
+  return {
+    ...current,
+    isVerified: true
+  };
+}
+
+export function resolveSubmittedVerificationMetadata(
+  state: ResourceVerificationState
+): Pick<
+  AdminResourceRecord,
+  'isVerified' | 'verificationDate' | 'verificationSource' | 'sourceUrl'
+> {
+  if (!state.isVerified) {
+    return {
+      isVerified: false,
+      verificationDate: undefined,
+      verificationSource: undefined,
+      sourceUrl: undefined
+    };
+  }
+  return {
+    isVerified: true,
+    verificationDate: state.verificationDate.trim() || formatVerificationStamp(),
+    verificationSource: state.verificationSource.trim() || undefined,
+    sourceUrl: state.sourceUrl.trim() || undefined
+  };
+}
+
 // Accessible modal dialog supporting adding and editing every CivicBridge resource field
 export const ResourceForm: React.FC<ResourceFormProps> = ({
   initialResource,
@@ -50,6 +113,7 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
   onClose
 }) => {
   const isNew = !initialResource;
+  const initialVerification = createInitialResourceVerificationState(initialResource);
 
   const [name, setName] = useState(initialResource?.name ?? '');
   const [category, setCategory] = useState<CategoryType>(initialResource?.category ?? 'food');
@@ -77,20 +141,20 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
     (initialResource?.intakeRequirements ?? []).join('\n')
   );
   const [wheelchairAccessible, setWheelchairAccessible] = useState(
-    initialResource?.wheelchairAccessible ?? true
+    initialResource?.wheelchairAccessible ?? false
   );
   const [transitAccessible, setTransitAccessible] = useState(
-    initialResource?.transitAccessible ?? true
+    initialResource?.transitAccessible ?? false
   );
   const [isEmergency, setIsEmergency] = useState(initialResource?.isEmergency ?? false);
-  const [isVerified, setIsVerified] = useState(initialResource?.isVerified ?? true);
+  const [isVerified, setIsVerified] = useState(initialVerification.isVerified);
   const [verificationDate, setVerificationDate] = useState(
-    initialResource?.verificationDate ?? formatVerificationStamp()
+    initialVerification.verificationDate
   );
   const [verificationSource, setVerificationSource] = useState(
-    initialResource?.verificationSource ?? 'CivicBridge Admin Review'
+    initialVerification.verificationSource
   );
-  const [sourceUrl, setSourceUrl] = useState(initialResource?.sourceUrl ?? '');
+  const [sourceUrl, setSourceUrl] = useState(initialVerification.sourceUrl);
   const [published, setPublished] = useState(initialResource?.published ?? true);
   const [archived, setArchived] = useState(initialResource?.archived ?? false);
 
@@ -106,7 +170,7 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       return;
     }
 
-    if (!isSafeHttpUrl(website) || !isSafeHttpUrl(sourceUrl)) {
+    if (!isSafeHttpUrl(website) || (isVerified && !isSafeHttpUrl(sourceUrl))) {
       setErrorMessage('Website and source URLs must begin with http:// or https://');
       return;
     }
@@ -134,6 +198,13 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const submittedVerification = resolveSubmittedVerificationMetadata({
+      isVerified,
+      verificationDate,
+      verificationSource,
+      sourceUrl
+    });
+
     const record: AdminResourceRecord = {
       id: generatedId,
       name: name.trim(),
@@ -148,9 +219,9 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       website: website.trim() || undefined,
       hours: hours.trim(),
       eligibility: eligibility.trim() || 'Open to Forsyth County residents.',
-      sourceUrl: sourceUrl.trim() || undefined,
-      verificationDate: isVerified ? verificationDate.trim() || formatVerificationStamp() : undefined,
-      verificationSource: verificationSource.trim() || undefined,
+      sourceUrl: submittedVerification.sourceUrl,
+      verificationDate: submittedVerification.verificationDate,
+      verificationSource: submittedVerification.verificationSource,
       cost,
       languages: languages.length > 0 ? languages : ['English'],
       wheelchairAccessible,
@@ -158,7 +229,7 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       keyServices,
       intakeRequirements,
       isEmergency,
-      isVerified,
+      isVerified: submittedVerification.isVerified,
       published: archived ? false : published,
       archived
     };
@@ -432,14 +503,16 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
                 <input
                   id="res-ver-date"
                   type="text"
+                  disabled={!isVerified}
                   value={verificationDate}
                   onChange={(e) => setVerificationDate(e.target.value)}
-                  className="flex-1 px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl"
+                  className="flex-1 px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
                 />
                 <button
                   type="button"
+                  disabled={!isVerified}
                   onClick={() => setVerificationDate(formatVerificationStamp())}
-                  className="px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  className="px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   Today
                 </button>
@@ -453,9 +526,10 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
               <input
                 id="res-ver-source"
                 type="text"
+                disabled={!isVerified}
                 value={verificationSource}
                 onChange={(e) => setVerificationSource(e.target.value)}
-                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
             </div>
 
@@ -466,9 +540,10 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
               <input
                 id="res-source-url"
                 type="url"
+                disabled={!isVerified}
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
-                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
             </div>
           </div>
@@ -479,7 +554,16 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
               <input
                 type="checkbox"
                 checked={isVerified}
-                onChange={(e) => setIsVerified(e.target.checked)}
+                onChange={(e) => {
+                  const next = applyVerificationToggleState(
+                    { isVerified, verificationDate, verificationSource, sourceUrl },
+                    e.target.checked
+                  );
+                  setIsVerified(next.isVerified);
+                  setVerificationDate(next.verificationDate);
+                  setVerificationSource(next.verificationSource);
+                  setSourceUrl(next.sourceUrl);
+                }}
                 className="h-4 w-4 accent-amber-900"
               />
               <span>Verified Listing</span>

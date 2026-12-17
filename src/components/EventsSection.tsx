@@ -171,7 +171,8 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     'North Forsyth',
     'South Forsyth',
     'East Forsyth',
-    'West Forsyth'
+    'West Forsyth',
+    'Countywide / Regional'
   ];
 
   // Filter events matching district, category, recency, and search query, sorted by relevance when searching or chronologically otherwise
@@ -290,7 +291,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
           Local Gatherings &amp; Community Events
         </h1>
         <p className="hero-desc">
-          Upcoming community drives, food box distributions, and family nights around Cumming and Forsyth County. Every listed event has had its schedule and contact details independently verified with the organizer.
+          Upcoming community drives, food box distributions, and family nights around Cumming and Forsyth County. Event badges indicate whether schedule details are verified or pending organizer confirmation.
         </p>
 
         {/* Responsive search input + category & district filters */}
@@ -558,7 +559,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                     {CATEGORY_LABELS[evt.category] || evt.category}
                   </span>
 
-                  {evt.isVerified !== false ? (
+                  {evt.isVerified === true ? (
                     <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
                       {evt.verificationDate || 'Verified Event'}
@@ -734,7 +735,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
                   {activeEvent.district}
                 </span>
-                {activeEvent.isVerified !== false ? (
+                {activeEvent.isVerified === true ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
                     {activeEvent.verificationDate || 'Verified Event'}

@@ -160,7 +160,7 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             <span className="resource-cost-badge">
               {resource.cost}
             </span>
-            {resource.isVerified !== false ? (
+            {resource.isVerified === true ? (
               <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
                 {resource.verificationDate || 'Verified Listing'}
@@ -180,11 +180,15 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
             {resource.description}
           </p>
 
-          {resource.verificationSource && (
+          {resource.isVerified === true && resource.verificationSource ? (
             <div className="text-[11px] text-emerald-800 bg-emerald-50/80 px-2.5 py-1 rounded-md border border-emerald-200/70 mt-2 font-mono">
               <strong>Verification Source:</strong> {resource.verificationSource}
             </div>
-          )}
+          ) : resource.isVerified !== true ? (
+            <div className="text-[11px] text-amber-900 bg-amber-50/80 px-2.5 py-1 rounded-md border border-amber-200/80 mt-2 font-mono">
+              This listing has not completed individual verification yet. Please call ahead to confirm hours and eligibility.
+            </div>
+          ) : null}
         </div>
 
         {/* Contact details card covering phone, street address, hours, and external site */}
@@ -289,7 +293,7 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
         </div>
 
         {/* Authoritative public source domain link */}
-        {isSafeHttpUrl(resource.sourceUrl) && (
+        {resource.isVerified === true && isSafeHttpUrl(resource.sourceUrl) && (
           <div className="text-xs text-stone-500 pt-1 flex items-center justify-between border-t border-stone-100">
             <span className="font-mono text-[11px]">Primary Source Record:</span>
             <a

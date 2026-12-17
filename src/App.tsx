@@ -548,7 +548,8 @@ function PublicApp() {
     'North Forsyth',
     'South Forsyth',
     'East Forsyth',
-    'West Forsyth'
+    'West Forsyth',
+    'Countywide / Regional'
   ];
 
   return (
@@ -884,7 +885,7 @@ function PublicApp() {
               <section className="space-y-4" aria-label="Category Overview">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-bold font-serif text-stone-900">
-                    Explore {allResources.length} Verified Resources across Forsyth County
+                    Explore {allResources.length} Community Resources across Forsyth County
                   </h2>
                   <span className="text-xs font-mono text-stone-500">
                     {CATEGORIES.filter(c => c.id !== 'all').length} Categories
@@ -894,7 +895,7 @@ function PublicApp() {
                 {/* 19 category discovery tiles */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   {CATEGORIES.filter(c => c.id !== 'all').map((cat) => {
-                    // Calculate count of verified organizations in this category
+                    // Calculate count of organizations in this category
                     const count = allResources.filter(r => r.category === cat.id).length;
                     return (
                       <button
@@ -920,7 +921,7 @@ function PublicApp() {
                             </span>
                           </div>
                           <p className="text-xs text-stone-600 line-clamp-2">
-                            Verified local services, operating hours, direct phone contacts, and physical locations in Cumming &amp; Forsyth.
+                            Local services, operating hours, direct phone contacts, and physical locations in Cumming &amp; Forsyth.
                           </p>
                         </div>
                         <span className="text-xs font-bold text-amber-800 group-hover:underline pt-3 inline-flex items-center gap-1">
