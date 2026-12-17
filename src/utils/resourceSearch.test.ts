@@ -10,10 +10,12 @@ import {
 } from '../components/admin/resources/ResourceForm';
 import {
   autocorrectQuery,
+  buildSearchVocabulary,
   getSearchSuggestions,
   scoreEventMatch,
   scoreResourceMatch,
-  singularizeWord
+  singularizeWord,
+  suggestSearchCorrections
 } from './resourceSearch';
 
 function searchResources(query: string, items: ResourceItem[] = COMMUNITY_RESOURCES) {
@@ -607,6 +609,107 @@ const tests: Array<{ name: string; run: () => void }> = [
       assert.match(submittedReVerified.verificationDate ?? '', /^Verified /);
       assert.equal(submittedReVerified.verificationSource, undefined);
       assert.equal(submittedReVerified.sourceUrl, undefined);
+    }
+  },
+  {
+    name: '15. buildSearchVocabulary & suggestSearchCorrections reflect active live resources/events and ignore unpublished/archived entries',
+    run: () => {
+      const sampleBase: ResourceItem = {
+        id: 'dyn-1',
+        name: 'Lanier Telemetry Workshop',
+        category: 'workforce',
+        categoryLabel: 'Jobs, Libraries & Learning',
+        tagline: 'Career readiness coaching',
+        description: 'Resume labs and aquaponics training.',
+        address: '100 Main St, Cumming, GA',
+        district: 'Central Cumming',
+        phone: '(770) 555-0190',
+        hours: 'Mon-Fri 9am-5pm',
+        eligibility: 'Open to all',
+        cost: 'Free',
+        languages: ['English'],
+        wheelchairAccessible: true,
+        transitAccessible: true,
+        keyServices: ['Aquaponics Certification'],
+        intakeRequirements: [],
+        isEmergency: false,
+        isVerified: false
+      };
+
+      const activeEvent: CommunityEvent & { published?: boolean } = {
+        id: 'evt-dyn-1',
+        title: 'Winter Weatherization Expo',
+        date: 'Jan 15, 2027',
+        time: '10:00 AM - 2:00 PM',
+        location: 'Cumming Fairgrounds',
+        district: 'Central Cumming',
+        category: 'housing',
+        description: 'Live solarization clinic for homeowners.',
+        organizer: 'Forsyth Energy Alliance',
+        contactPhone: '(770) 555-0111',
+        freeRefreshments: true,
+        childcareAvailable: false,
+        languages: ['English'],
+        isVerified: false,
+        published: true
+      };
+
+      const draftResource = {
+        ...sampleBase,
+        id: 'dyn-draft',
+        name: 'Hidden Draft XyloClinic',
+        category: 'healthcare' as const,
+        categoryLabel: 'Healthcare & Mental Health',
+        tagline: 'Unpublished xylophone therapy',
+        description: 'Should not pollute live search vocabulary.',
+        keyServices: ['Zymology Counseling'],
+        published: false
+      };
+
+      const archivedResource = {
+        ...sampleBase,
+        id: 'dyn-archived',
+        name: 'Archived Shelter',
+        category: 'housing' as const,
+        categoryLabel: 'Housing & Utilities',
+        tagline: 'Inactive qanat housing',
+        description: 'Archived listing.',
+        keyServices: ['Quixotic Grants'],
+        archived: true
+      };
+
+      const draftEvent: CommunityEvent & { published?: boolean } = {
+        ...activeEvent,
+        id: 'evt-dyn-draft',
+        title: 'Unpublished Kintsugi Fair',
+        description: 'Draft kintsugi workshop',
+        published: false
+      };
+
+      const vocab = buildSearchVocabulary(
+        [sampleBase, draftResource, archivedResource],
+        [activeEvent, draftEvent]
+      );
+
+      assert.equal(vocab.dictionarySet.has('aquaponics'), true, 'Active resource terms added to vocabulary');
+      assert.equal(vocab.dictionarySet.has('solarization'), true, 'Active event terms added to vocabulary');
+      assert.equal(vocab.dictionarySet.has('zymology'), false, 'Unpublished resource terms excluded from vocabulary');
+      assert.equal(vocab.dictionarySet.has('quixotic'), false, 'Archived resource terms excluded from vocabulary');
+      assert.equal(vocab.dictionarySet.has('kintsugi'), false, 'Unpublished event terms excluded from vocabulary');
+
+      // Suggest corrections only for categories that actually have active live items
+      const foodItem: ResourceItem = {
+        ...sampleBase,
+        id: 'dyn-food',
+        name: 'Cumming Fresh Groceries',
+        category: 'food',
+        categoryLabel: 'Food & Meals',
+        tagline: 'Weekly produce pantry',
+        keyServices: ['Food Pantry']
+      };
+      const suggestions = suggestSearchCorrections('pantri', [sampleBase, foodItem, draftResource]);
+      assert.ok(suggestions.some((s) => s.id === 'food'), 'Expected active food category suggestion');
+      assert.ok(!suggestions.some((s) => s.id === 'healthcare'), 'Unpublished-only category must not be suggested');
     }
   }
 ];

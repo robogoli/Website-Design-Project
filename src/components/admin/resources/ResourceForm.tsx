@@ -1,16 +1,33 @@
 // Import React and state hooks for controlled resource creation and editing
 import React, { useState } from 'react';
 // Import Close icon and loading spinner
-import { X, Loader2 } from 'lucide-react';
+import { X, Loader2, Info } from 'lucide-react';
 // Import CivicBridge categories and typed interfaces
 import { CATEGORIES, CATEGORY_LABELS } from '../../../data/mockData';
 import type { CategoryType, DistrictType, ResourceItem } from '../../../types';
 import type { AdminResourceRecord } from '../../../types/admin';
 import { formatVerificationStamp } from '../../../utils/adminApi';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import {
+  applyVerificationToggleState,
+  createInitialResourceVerificationState,
+  isSafeHttpUrl,
+  resolveSubmittedVerificationMetadata,
+  validateVerifiedResourceMetadata,
+  type ResourceVerificationState
+} from '../../../utils/verification';
+
+export {
+  applyVerificationToggleState,
+  createInitialResourceVerificationState,
+  resolveSubmittedVerificationMetadata,
+  type ResourceVerificationState
+};
 
 // Props accepted by ResourceForm modal
 interface ResourceFormProps {
   initialResource: AdminResourceRecord | null;
+  initialNotice?: string;
   onSave: (resource: AdminResourceRecord, isNew: boolean) => Promise<void>;
   onClose: () => void;
 }
@@ -33,86 +50,15 @@ const DISTRICT_OPTIONS: Exclude<DistrictType, 'all'>[] = [
   'Countywide / Regional'
 ];
 
-// Validate optional external HTTP/HTTPS URLs to prevent unsafe schemes
-function isSafeHttpUrl(url: string): boolean {
-  if (!url.trim()) return true;
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-export interface ResourceVerificationState {
-  isVerified: boolean;
-  verificationDate: string;
-  verificationSource: string;
-  sourceUrl: string;
-}
-
-export function createInitialResourceVerificationState(
-  initialResource?: Pick<
-    AdminResourceRecord,
-    'isVerified' | 'verificationDate' | 'verificationSource' | 'sourceUrl'
-  > | null
-): ResourceVerificationState {
-  const isVerified = initialResource?.isVerified === true;
-  return {
-    isVerified,
-    verificationDate: isVerified ? (initialResource?.verificationDate ?? '') : '',
-    verificationSource: isVerified ? (initialResource?.verificationSource ?? '') : '',
-    sourceUrl: isVerified ? (initialResource?.sourceUrl ?? '') : ''
-  };
-}
-
-export function applyVerificationToggleState(
-  current: ResourceVerificationState,
-  nextVerified: boolean
-): ResourceVerificationState {
-  if (!nextVerified) {
-    return {
-      isVerified: false,
-      verificationDate: '',
-      verificationSource: '',
-      sourceUrl: ''
-    };
-  }
-  return {
-    ...current,
-    isVerified: true
-  };
-}
-
-export function resolveSubmittedVerificationMetadata(
-  state: ResourceVerificationState
-): Pick<
-  AdminResourceRecord,
-  'isVerified' | 'verificationDate' | 'verificationSource' | 'sourceUrl'
-> {
-  if (!state.isVerified) {
-    return {
-      isVerified: false,
-      verificationDate: undefined,
-      verificationSource: undefined,
-      sourceUrl: undefined
-    };
-  }
-  return {
-    isVerified: true,
-    verificationDate: state.verificationDate.trim() || formatVerificationStamp(),
-    verificationSource: state.verificationSource.trim() || undefined,
-    sourceUrl: state.sourceUrl.trim() || undefined
-  };
-}
-
 // Accessible modal dialog supporting adding and editing every CivicBridge resource field
 export const ResourceForm: React.FC<ResourceFormProps> = ({
   initialResource,
+  initialNotice,
   onSave,
   onClose
 }) => {
   const isNew = !initialResource;
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, { onClose });
   const initialVerification = createInitialResourceVerificationState(initialResource);
 
   const [name, setName] = useState(initialResource?.name ?? '');
@@ -170,8 +116,19 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       return;
     }
 
-    if (!isSafeHttpUrl(website) || (isVerified && !isSafeHttpUrl(sourceUrl))) {
-      setErrorMessage('Website and source URLs must begin with http:// or https://');
+    if (!isSafeHttpUrl(website)) {
+      setErrorMessage('Website URL must begin with http:// or https://');
+      return;
+    }
+
+    const verificationError = validateVerifiedResourceMetadata({
+      isVerified,
+      verificationDate,
+      verificationSource,
+      sourceUrl
+    });
+    if (verificationError) {
+      setErrorMessage(verificationError);
       return;
     }
 
@@ -254,8 +211,13 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
       aria-modal="true"
       aria-labelledby="resource-form-heading"
       className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+      onClick={onClose}
     >
-      <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white border border-stone-200 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+      >
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4">
           <h2 id="resource-form-heading" className="text-lg font-bold font-serif text-stone-900">
             {isNew ? 'Add Community Resource' : `Edit Resource: ${initialResource.name}`}
@@ -271,6 +233,12 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
+          {initialNotice && !errorMessage && (
+            <div role="status" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-medium flex items-start gap-2">
+              <Info className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{initialNotice}</span>
+            </div>
+          )}
           {errorMessage && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
               {errorMessage}
@@ -497,15 +465,17 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
 
             <div className="space-y-1">
               <label htmlFor="res-ver-date" className="font-semibold text-stone-800 block">
-                Verification Date Label
+                Verification Date Label {isVerified ? '*' : ''}
               </label>
               <div className="flex gap-2">
                 <input
                   id="res-ver-date"
                   type="text"
                   disabled={!isVerified}
+                  required={isVerified}
                   value={verificationDate}
                   onChange={(e) => setVerificationDate(e.target.value)}
+                  placeholder="Verified Dec 16, 2026"
                   className="flex-1 px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
                 />
                 <button
@@ -521,28 +491,32 @@ export const ResourceForm: React.FC<ResourceFormProps> = ({
 
             <div className="space-y-1">
               <label htmlFor="res-ver-source" className="font-semibold text-stone-800 block">
-                Verification Source
+                Verification Source {isVerified ? '*' : ''}
               </label>
               <input
                 id="res-ver-source"
                 type="text"
                 disabled={!isVerified}
+                required={isVerified}
                 value={verificationSource}
                 onChange={(e) => setVerificationSource(e.target.value)}
+                placeholder="Official Agency Directory / 501(c)(3) Audit"
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
             </div>
 
             <div className="sm:col-span-2 space-y-1">
               <label htmlFor="res-source-url" className="font-semibold text-stone-800 block">
-                Public Verification Source URL
+                Public Verification Source URL {isVerified ? '*' : ''}
               </label>
               <input
                 id="res-source-url"
                 type="url"
                 disabled={!isVerified}
+                required={isVerified}
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
+                placeholder="https://official-agency.org/programs"
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
             </div>

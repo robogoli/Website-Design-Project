@@ -34,6 +34,7 @@ import type {
   AdminResourceRecord,
   AdminSchemaStatus,
   AdminTabKey,
+  BaselineSyncResult,
   SiteStatsSnapshot
 } from '../../types/admin';
 import type { UserFeedback } from '../../types';
@@ -91,7 +92,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return DEFAULT_PREFS;
   });
 
-  const [activeTab, setActiveTab] = useState<AdminTabKey>(preferences.defaultTab);
+const VALID_ADMIN_TABS: ReadonlySet<AdminTabKey> = new Set([
+  'overview',
+  'resources',
+  'events',
+  'notes',
+  'feedback',
+  'analytics',
+  'ux-analytics',
+  'activity',
+  'settings'
+]);
+
+function readAdminTabFromLocation(fallback: AdminTabKey): AdminTabKey {
+  if (typeof window === 'undefined') return fallback;
+  const hash = window.location.hash.toLowerCase();
+  const hashMatch = hash.match(/^#\/admin\/([a-z-]+)$/);
+  if (hashMatch && VALID_ADMIN_TABS.has(hashMatch[1] as AdminTabKey)) {
+    return hashMatch[1] as AdminTabKey;
+  }
+  const param = new URLSearchParams(window.location.search).get('section');
+  if (param && VALID_ADMIN_TABS.has(param as AdminTabKey)) {
+    return param as AdminTabKey;
+  }
+  return fallback;
+}
+
+  const [activeTab, setActiveTab] = useState<AdminTabKey>(() =>
+    readAdminTabFromLocation(preferences.defaultTab)
+  );
   const [quickAddTarget, setQuickAddTarget] = useState<'resource' | 'event' | 'note' | null>(null);
 
   const [schemaStatus, setSchemaStatus] = useState<AdminSchemaStatus | null>(null);
@@ -104,7 +133,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     uniqueViews: 0,
     likesCount: 0
   });
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  const navigateAdminTab = useCallback((tab: AdminTabKey) => {
+    setQuickAddTarget(null);
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const nextHash = tab === 'overview' ? '#/admin' : `#/admin/${tab}`;
+      if (window.location.hash !== nextHash) {
+        window.history.pushState(null, '', `${window.location.pathname}${window.location.search}${nextHash}`);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onUrlChange = () => {
+      setActiveTab(readAdminTabFromLocation(preferences.defaultTab));
+    };
+    window.addEventListener('popstate', onUrlChange);
+    window.addEventListener('hashchange', onUrlChange);
+    return () => {
+      window.removeEventListener('popstate', onUrlChange);
+      window.removeEventListener('hashchange', onUrlChange);
+    };
+  }, [preferences.defaultTab]);
 
   // Persist preference changes locally without storing any secrets
   const handleUpdatePreferences = (next: AdminPreferences) => {
@@ -146,28 +200,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const statsDebounceRef = useRef<number | null>(null);
   const feedbackDebounceRef = useRef<number | null>(null);
 
-  // Load all admin datasets from Supabase cleanly
+  // Load all admin datasets from Supabase cleanly without masking real network/auth failures
   const loadDashboardData = useCallback(async () => {
     setIsLoading(true);
+    const errors: string[] = [];
+
+    const extractError = (reason: unknown, label: string) => {
+      const msg =
+        reason && typeof reason === 'object' && 'message' in reason
+          ? String((reason as { message: unknown }).message)
+          : String(reason || 'Unexpected database error');
+      errors.push(`${label}: ${msg}`);
+    };
+
     try {
-      const [schema, resData, evtData, noteData, fbData, logData, statsData] =
-        await Promise.all([
+      const [schemaRes, resRes, evtRes, noteRes, fbRes, logRes, statsRes] =
+        await Promise.allSettled([
           checkAdminSchemaStatus(),
-          fetchAdminResources().catch(() => ({ resources: [], tableMissing: true })),
-          fetchAdminEvents().catch(() => ({ events: [], tableMissing: true })),
-          fetchAdminNotes().catch(() => ({ notes: [], tableMissing: true })),
-          fetchAdminFeedback().catch(() => [] as AdminFeedbackRecord[]),
-          fetchActivityLogs().catch(() => ({ logs: [], tableMissing: true })),
-          fetchSiteStatsSnapshot().catch(() => ({ uniqueViews: 0, likesCount: 0 }))
+          fetchAdminResources(),
+          fetchAdminEvents(),
+          fetchAdminNotes(),
+          fetchAdminFeedback(),
+          fetchActivityLogs(),
+          fetchSiteStatsSnapshot()
         ]);
 
-      setSchemaStatus(schema);
-      setResources(resData.resources);
-      setEvents(evtData.events);
-      setNotes(noteData.notes);
-      setFeedbacks(fbData);
-      setActivityLogs(logData.logs);
-      setSiteStats(statsData);
+      if (schemaRes.status === 'fulfilled') {
+        setSchemaStatus(schemaRes.value);
+        if (schemaRes.value.schemaError) {
+          errors.push(`Schema check error: ${schemaRes.value.schemaError}`);
+        }
+      } else {
+        extractError(schemaRes.reason, 'Schema status check');
+      }
+
+      if (resRes.status === 'fulfilled') {
+        setResources(resRes.value.resources);
+      } else {
+        extractError(resRes.reason, 'Resources');
+      }
+
+      if (evtRes.status === 'fulfilled') {
+        setEvents(evtRes.value.events);
+      } else {
+        extractError(evtRes.reason, 'Events');
+      }
+
+      if (noteRes.status === 'fulfilled') {
+        setNotes(noteRes.value.notes);
+      } else {
+        extractError(noteRes.reason, 'Internal Notes');
+      }
+
+      if (fbRes.status === 'fulfilled') {
+        setFeedbacks(fbRes.value);
+      } else {
+        extractError(fbRes.reason, 'Community Feedback');
+      }
+
+      if (logRes.status === 'fulfilled') {
+        setActivityLogs(logRes.value.logs);
+      } else {
+        extractError(logRes.reason, 'Activity Log');
+      }
+
+      if (statsRes.status === 'fulfilled') {
+        setSiteStats(statsRes.value);
+      } else {
+        extractError(statsRes.reason, 'Site Statistics');
+      }
+
+      setLoadErrors(errors);
     } finally {
       setIsLoading(false);
     }
@@ -489,33 +592,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
-  // Baseline mockData migration handlers refreshing only affected datasets
-  const handleImportResources = async () => {
-    const count = await importBaselineResources(adminUserId);
+  // Baseline mockData migration handlers refreshing only affected datasets without overwriting edits/deletions
+  const pendingRestoreOptionsRef = useRef<
+    { restoreResourceIds?: string[]; restoreEventIds?: string[] } | undefined
+  >(undefined);
+
+  const handleImportResources = async (options?: { restoreDeletedIds?: string[] }): Promise<BaselineSyncResult> => {
+    const result = await importBaselineResources(adminUserId, options);
     const resData = await fetchAdminResources();
     setResources(resData.resources);
     void logAction({
       action: 'Baseline Resources Imported',
       entityType: 'system',
-      details: `${count} directory listings synced to Supabase`
+      details: `${result.importedCount} new, ${result.restoredCount} restored, ${result.existingSkippedCount} preserved, ${result.deletedSkippedCount} deleted excluded`
     });
+    return result;
   };
 
-  const handleImportEvents = async () => {
-    const count = await importBaselineEvents(adminUserId);
+  const handleImportEvents = async (options?: { restoreDeletedIds?: string[] }): Promise<BaselineSyncResult> => {
+    const result = await importBaselineEvents(adminUserId, options);
     const evtData = await fetchAdminEvents();
     setEvents(evtData.events);
     void logAction({
       action: 'Baseline Events Imported',
       entityType: 'system',
-      details: `${count} community events synced to Supabase`
+      details: `${result.importedCount} new, ${result.restoredCount} restored, ${result.existingSkippedCount} preserved, ${result.deletedSkippedCount} deleted excluded`
     });
+    return result;
   };
 
   // Sync ONLY baseline directory resources and events into Supabase (never restores deleted feedback)
   const handleImportAllBaseline = async () => {
-    const resCount = await importBaselineResources(adminUserId);
-    const evtCount = await importBaselineEvents(adminUserId);
+    const opts = pendingRestoreOptionsRef.current;
+    pendingRestoreOptionsRef.current = undefined;
+
+    const resResult = await importBaselineResources(adminUserId, {
+      restoreDeletedIds: opts?.restoreResourceIds
+    });
+    const evtResult = await importBaselineEvents(adminUserId, {
+      restoreDeletedIds: opts?.restoreEventIds
+    });
 
     const [resData, evtData] = await Promise.all([
       fetchAdminResources(),
@@ -528,8 +644,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     void logAction({
       action: 'Baseline Directory & Events Synced',
       entityType: 'system',
-      details: `${resCount} resources and ${evtCount} events imported (community feedback untouched)`
+      details: `${resResult.importedCount + resResult.restoredCount} resources and ${evtResult.importedCount + evtResult.restoredCount} events imported/restored (existing edits & feedback untouched)`
     });
+
+    return {
+      resources: resResult,
+      events: evtResult
+    };
   };
 
   // Explicit, intentional import of non-deleted baseline neighbor notes only
@@ -550,15 +671,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   return (
     <AdminLayout
       activeTab={activeTab}
-      onSelectTab={(tab) => {
-        setQuickAddTarget(null);
-        setActiveTab(tab);
-      }}
+      onSelectTab={navigateAdminTab}
       adminEmail={adminEmail}
       adminName={adminName}
       onLogout={onLogout}
       onOpenPublicSite={onOpenPublicSite}
       schemaStatus={schemaStatus}
+      loadErrors={loadErrors}
+      onRetryLoad={loadDashboardData}
     >
       {activeTab === 'overview' && (
         <AdminOverview
@@ -568,18 +688,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           siteStats={siteStats}
           activityLogs={activityLogs}
           isLoading={isLoading}
-          onNavigate={setActiveTab}
+          onNavigate={navigateAdminTab}
           onQuickAddResource={() => {
+            navigateAdminTab('resources');
             setQuickAddTarget('resource');
-            setActiveTab('resources');
           }}
           onQuickAddEvent={() => {
+            navigateAdminTab('events');
             setQuickAddTarget('event');
-            setActiveTab('events');
           }}
           onQuickAddNote={() => {
+            navigateAdminTab('notes');
             setQuickAddTarget('note');
-            setActiveTab('notes');
           }}
         />
       )}
@@ -675,7 +795,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           schemaStatus={schemaStatus}
           resourcesCount={resources.length}
           eventsCount={events.length}
-          onImportBaselineData={handleImportAllBaseline}
+          onImportBaselineData={async (options) => {
+            pendingRestoreOptionsRef.current = options;
+            return handleImportAllBaseline();
+          }}
           onImportBaselineFeedback={handleImportBaselineFeedback}
           onLogout={onLogout}
         />

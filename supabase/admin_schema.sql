@@ -3,7 +3,7 @@
 -- Safe & Idempotent: Does NOT drop or overwrite existing public tables
 -- (`site_stats`, `site_visitors`, `site_likes`, `community_feedbacks`,
 --  `community_feedback_likes`, or `admin_users`).
--- Run this script once in your Supabase SQL Editor.
+-- Run after supabase/00_public_core_schema.sql in your Supabase SQL Editor.
 -- ============================================================================
 
 -- 1. Ensure admin_users table uses user_id as its single primary identity
@@ -32,6 +32,8 @@ ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
 ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.admin_users
+FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.admin_users
 FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT ON TABLE public.admin_users TO authenticated;
@@ -66,6 +68,24 @@ $$;
 
 REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+
+-- Shared trigger stamping updated_at and updated_by on admin-managed directory tables
+CREATE OR REPLACE FUNCTION public.stamp_civicbridge_audit_fields()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  IF auth.uid() IS NOT NULL THEN
+    NEW.updated_by := auth.uid();
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.stamp_civicbridge_audit_fields() FROM PUBLIC, anon, authenticated;
 
 -- 3. Community Resources Table (live public directory + admin draft/archive states)
 CREATE TABLE IF NOT EXISTS public.community_resources (
@@ -134,9 +154,59 @@ ALTER TABLE public.community_resources
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now(),
   ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id);
 
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_resources_website_url_chk'
+  ) THEN
+    ALTER TABLE public.community_resources
+      ADD CONSTRAINT community_resources_website_url_chk
+      CHECK (website IS NULL OR btrim(website) = '' OR website ~* '^https?://') NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_resources_source_url_chk'
+  ) THEN
+    ALTER TABLE public.community_resources
+      ADD CONSTRAINT community_resources_source_url_chk
+      CHECK (source_url IS NULL OR btrim(source_url) = '' OR source_url ~* '^https?://') NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_resources_image_url_chk'
+  ) THEN
+    ALTER TABLE public.community_resources
+      ADD CONSTRAINT community_resources_image_url_chk
+      CHECK (image_url IS NULL OR btrim(image_url) = '' OR image_url ~* '^https?://') NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_resources_verification_integrity_chk'
+  ) THEN
+    ALTER TABLE public.community_resources
+      ADD CONSTRAINT community_resources_verification_integrity_chk
+      CHECK (
+        is_verified = false
+        OR (
+          NULLIF(btrim(verification_date), '') IS NOT NULL
+          AND btrim(verification_date) <> 'Verification pending'
+          AND NULLIF(btrim(verification_source), '') IS NOT NULL
+          AND source_url ~* '^https?://'
+        )
+      ) NOT VALID;
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_stamp_community_resources_audit ON public.community_resources;
+CREATE TRIGGER trg_stamp_community_resources_audit
+  BEFORE INSERT OR UPDATE ON public.community_resources
+  FOR EACH ROW
+  EXECUTE FUNCTION public.stamp_civicbridge_audit_fields();
+
 ALTER TABLE public.community_resources ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.community_resources FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.community_resources FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.community_resources TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_resources TO authenticated;
 
@@ -197,6 +267,7 @@ CREATE TABLE IF NOT EXISTS public.community_events (
   is_verified BOOLEAN NOT NULL DEFAULT false,
   verification_date TEXT,
   verification_source TEXT,
+  source_url TEXT,
   published BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -224,14 +295,57 @@ ALTER TABLE public.community_events
   ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT false,
   ADD COLUMN IF NOT EXISTS verification_date TEXT,
   ADD COLUMN IF NOT EXISTS verification_source TEXT,
+  ADD COLUMN IF NOT EXISTS source_url TEXT,
   ADD COLUMN IF NOT EXISTS published BOOLEAN DEFAULT true,
   ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now(),
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now(),
   ADD COLUMN IF NOT EXISTS updated_by UUID REFERENCES auth.users(id);
 
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_events_registration_link_chk'
+  ) THEN
+    ALTER TABLE public.community_events
+      ADD CONSTRAINT community_events_registration_link_chk
+      CHECK (registration_link IS NULL OR btrim(registration_link) = '' OR registration_link ~* '^https?://') NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_events_source_url_chk'
+  ) THEN
+    ALTER TABLE public.community_events
+      ADD CONSTRAINT community_events_source_url_chk
+      CHECK (source_url IS NULL OR btrim(source_url) = '' OR source_url ~* '^https?://') NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'community_events_verification_integrity_chk'
+  ) THEN
+    ALTER TABLE public.community_events
+      ADD CONSTRAINT community_events_verification_integrity_chk
+      CHECK (
+        is_verified = false
+        OR (
+          NULLIF(btrim(verification_date), '') IS NOT NULL
+          AND btrim(verification_date) <> 'Verification pending'
+          AND NULLIF(btrim(verification_source), '') IS NOT NULL
+          AND (source_url IS NULL OR btrim(source_url) = '' OR source_url ~* '^https?://')
+        )
+      ) NOT VALID;
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_stamp_community_events_audit ON public.community_events;
+CREATE TRIGGER trg_stamp_community_events_audit
+  BEFORE INSERT OR UPDATE ON public.community_events
+  FOR EACH ROW
+  EXECUTE FUNCTION public.stamp_civicbridge_audit_fields();
+
 ALTER TABLE public.community_events ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.community_events FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.community_events FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.community_events TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_events TO authenticated;
 
@@ -304,6 +418,8 @@ ALTER TABLE public.admin_notes ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.admin_notes
 FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.admin_notes
+FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.admin_notes TO authenticated;
 
@@ -343,6 +459,7 @@ ALTER TABLE public.admin_activity_logs
 ALTER TABLE public.admin_activity_logs ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.admin_activity_logs FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.admin_activity_logs FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT ON TABLE public.admin_activity_logs TO authenticated;
 
 DROP POLICY IF EXISTS "Admins can read activity logs" ON public.admin_activity_logs;
@@ -401,9 +518,20 @@ CREATE POLICY "Admins can delete community feedback"
   TO authenticated
   USING (public.is_admin());
 
--- 8. Enable Realtime broadcast for live public sync on resources, events, and feedback
+-- 8. Enable Realtime broadcast for live public sync on site_stats, resources, events, and feedback
 DO $$
 BEGIN
+  IF to_regclass('public.site_stats') IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+       FROM pg_publication_tables
+       WHERE pubname = 'supabase_realtime'
+         AND schemaname = 'public'
+         AND tablename = 'site_stats'
+     ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.site_stats;
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1
     FROM pg_publication_tables
@@ -503,9 +631,14 @@ CREATE INDEX IF NOT EXISTS idx_analytics_events_event_id
   ON public.analytics_events (event_id, created_at DESC)
   WHERE event_id IS NOT NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_analytics_events_session_client_evt
+  ON public.analytics_events (session_id, (metadata->>'clientEventId'))
+  WHERE metadata ? 'clientEventId';
+
 ALTER TABLE public.analytics_events ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.analytics_events FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.analytics_events FROM PUBLIC, anon, authenticated;
 GRANT INSERT ON TABLE public.analytics_events TO anon, authenticated;
 GRANT SELECT, DELETE ON TABLE public.analytics_events TO authenticated;
 
@@ -536,7 +669,59 @@ CREATE POLICY "Admins can delete analytics events"
   TO authenticated
   USING (public.is_admin());
 
--- 10. Baseline Feedback Deletion Tracking (prevents re-importing deleted baseline notes)
+-- Server-side PII & burst rate-limit safeguard on analytics_events inserts
+CREATE OR REPLACE FUNCTION public.guard_analytics_events_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  payload_text TEXT;
+  recent_session_count INTEGER;
+  recent_visitor_count INTEGER;
+BEGIN
+  payload_text := COALESCE(NEW.page_path, '') || ' ' || COALESCE(NEW.metadata::text, '');
+
+  IF payload_text ~* '[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}'
+     OR payload_text ~ '(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}'
+     OR payload_text ~ '\y\d{3}[-\s]?\d{2}[-\s]?\d{4}\y'
+     OR payload_text ~* '\yBearer\s+[A-Za-z0-9._~+/=-]{10,}'
+     OR payload_text ~ '\yeyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\y' THEN
+    RAISE EXCEPTION 'PII or authentication tokens are prohibited in analytics telemetry.';
+  END IF;
+
+  SELECT COUNT(*) INTO recent_session_count
+  FROM public.analytics_events
+  WHERE session_id = NEW.session_id
+    AND created_at >= now() - interval '1 minute';
+
+  IF recent_session_count >= 250 THEN
+    RAISE EXCEPTION 'Analytics session rate limit exceeded.';
+  END IF;
+
+  SELECT COUNT(*) INTO recent_visitor_count
+  FROM public.analytics_events
+  WHERE visitor_id = NEW.visitor_id
+    AND created_at >= now() - interval '1 minute';
+
+  IF recent_visitor_count >= 500 THEN
+    RAISE EXCEPTION 'Analytics visitor rate limit exceeded.';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.guard_analytics_events_insert() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_guard_analytics_events_insert ON public.analytics_events;
+CREATE TRIGGER trg_guard_analytics_events_insert
+  BEFORE INSERT ON public.analytics_events
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_analytics_events_insert();
+
+-- 10. Baseline Deletion Tracking (prevents re-importing deleted baseline items)
 CREATE TABLE IF NOT EXISTS public.deleted_baseline_feedbacks (
   feedback_id TEXT PRIMARY KEY,
   deleted_by UUID REFERENCES auth.users(id) DEFAULT auth.uid(),
@@ -546,6 +731,8 @@ CREATE TABLE IF NOT EXISTS public.deleted_baseline_feedbacks (
 ALTER TABLE public.deleted_baseline_feedbacks ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public.deleted_baseline_feedbacks
+FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_feedbacks
 FROM PUBLIC, anon, authenticated;
 
 GRANT SELECT, INSERT, DELETE
@@ -560,4 +747,52 @@ CREATE POLICY "Admins can manage deleted baseline feedback tracking"
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
+CREATE TABLE IF NOT EXISTS public.deleted_baseline_resources (
+  resource_id TEXT PRIMARY KEY,
+  deleted_by UUID REFERENCES auth.users(id) DEFAULT auth.uid(),
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
+ALTER TABLE public.deleted_baseline_resources ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.deleted_baseline_resources
+FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_resources
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, DELETE
+ON TABLE public.deleted_baseline_resources
+TO authenticated;
+
+DROP POLICY IF EXISTS "Admins can manage deleted baseline resource tracking" ON public.deleted_baseline_resources;
+CREATE POLICY "Admins can manage deleted baseline resource tracking"
+  ON public.deleted_baseline_resources
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+CREATE TABLE IF NOT EXISTS public.deleted_baseline_events (
+  event_id TEXT PRIMARY KEY,
+  deleted_by UUID REFERENCES auth.users(id) DEFAULT auth.uid(),
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.deleted_baseline_events ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.deleted_baseline_events
+FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_events
+FROM PUBLIC, anon, authenticated;
+
+GRANT SELECT, INSERT, DELETE
+ON TABLE public.deleted_baseline_events
+TO authenticated;
+
+DROP POLICY IF EXISTS "Admins can manage deleted baseline event tracking" ON public.deleted_baseline_events;
+CREATE POLICY "Admins can manage deleted baseline event tracking"
+  ON public.deleted_baseline_events
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());

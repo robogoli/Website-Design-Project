@@ -1,5 +1,5 @@
-// Import React and useEffect hook for keyboard navigation listeners
-import React, { useEffect } from 'react';
+// Import React for rendering resource details dialog
+import React from 'react';
 // Import Lucide icons for contact fields, verification badges, eligibility, and actions
 import {
   X,
@@ -59,8 +59,8 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
   onSuggestUpdate,
   feedbacks = []
 }) => {
-  // Attach focus-trap hook so the first focusable control receives focus and previous focus is restored on close
-  const dialogRef = useFocusTrap<HTMLDivElement>(true);
+  // Attach focus-trap hook so the first focusable control receives focus, Tab stays trapped, Escape closes, and previous focus restores
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, { onClose });
 
   // Validate external URLs strictly against http/https protocols
   const isSafeHttpUrl = (url?: string): url is string =>
@@ -74,46 +74,6 @@ export const ResourceDetails: React.FC<ResourceDetailsProps> = ({
       return url;
     }
   };
-
-  // Trap Tab/Shift+Tab keyboard cycling inside the modal and close on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Dismiss modal immediately if user presses Escape
-      if (e.key === 'Escape') {
-        onClose();
-        return;
-      }
-
-      // Keep Tab focus cycling within interactive controls inside the dialog
-      if (e.key === 'Tab' && dialogRef.current) {
-        const focusableElements = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusableElements.length === 0) return;
-
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        // Wrap Shift+Tab from the first control back to the last control
-        if (e.shiftKey) {
-          if (document.activeElement === firstElement) {
-            e.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          // Wrap forward Tab from the last control back to the first control
-          if (document.activeElement === lastElement) {
-            e.preventDefault();
-            firstElement.focus();
-          }
-        }
-      }
-    };
-
-    // Register global keyboard listener while modal is open
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, dialogRef]);
 
   // Pre-filter community board notes mentioning this organization
   const matchingNotes = feedbacks.filter(f =>

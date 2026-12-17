@@ -1,10 +1,12 @@
 // Import React for rendering community feedback moderation rows
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 // Import Eye and Trash2 action icons
 import { Eye, Trash2 } from 'lucide-react';
 // Import AdminFeedbackRecord and UserFeedback status type
 import type { AdminFeedbackRecord } from '../../../types/admin';
 import type { UserFeedback } from '../../../types';
+// Import shared accessible pagination controls
+import { PaginationControls } from '../../PaginationControls';
 
 // Props accepted by FeedbackTable
 interface FeedbackTableProps {
@@ -27,6 +29,18 @@ export const FeedbackTable: React.FC<FeedbackTableProps> = ({
   onUpdateStatus,
   onRequestDelete
 }) => {
+  const PAGE_SIZE = 20;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(feedbacks.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedFeedbacks = feedbacks.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   if (isLoading) {
     return (
       <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
@@ -62,7 +76,7 @@ export const FeedbackTable: React.FC<FeedbackTableProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
-            {feedbacks.map((fb) => {
+            {paginatedFeedbacks.map((fb) => {
               const isBusy = busyId === fb.id;
               const padY = compactTables ? 'py-2' : 'py-3';
 
@@ -133,6 +147,16 @@ export const FeedbackTable: React.FC<FeedbackTableProps> = ({
             })}
           </tbody>
         </table>
+      </div>
+      <div className="px-4 pb-3 border-t border-stone-100">
+        <PaginationControls
+          currentPage={safePage}
+          totalItems={feedbacks.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+          itemLabel="submissions"
+          ariaLabel="Admin feedback pagination"
+        />
       </div>
     </div>
   );

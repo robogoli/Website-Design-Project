@@ -1,6 +1,6 @@
 
-// Import React hooks for state management, DOM references, and lifecycle effects
-import React, { useState, useRef, useEffect } from 'react';
+// Import React hooks for state management, memoized vocabulary, DOM references, and lifecycle effects
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 // Import Lucide vector icons for chat widget triggers, messaging, phone links, and verified badges
 import {
   MessageCircle,
@@ -22,8 +22,15 @@ import {
 import { CategoryType, ResourceItem } from '../types';
 // Import master verified directory listings array
 import { COMMUNITY_RESOURCES } from '../data/mockData';
-// Import shared typo-tolerant, synonym-aware relevance scorer and immediate autocorrect helper
-import { scoreResourceMatch, inferMatchingCategories, autocorrectQuery } from '../utils/resourceSearch';
+// Import shared typo-tolerant, synonym-aware relevance scorer, live vocabulary builder, and autocorrect helper
+import {
+  scoreResourceMatch,
+  inferMatchingCategories,
+  autocorrectQuery,
+  buildSearchVocabulary
+} from '../utils/resourceSearch';
+// Import accessible focus-trap hook for keyboard navigation and Escape dismissal
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 // Structure representing an individual message bubble in the guide conversation
 interface ChatMessage {
@@ -388,9 +395,8 @@ function rankResources(
     );
 }
 
-// Specialized ranking algorithm prioritizing human food assistance and filtering out pet pantries
+// Specialized ranking algorithm unified with scoreResourceMatch while excluding pet pantries
 function rankFoodResources(query: string, directory: ResourceItem[]): ResourceItem[] {
-  // Array of animal, shelter, and pet-related keywords used to identify pet services
   const petTerms = [
     'pet food',
     'animal services',
@@ -403,116 +409,75 @@ function rankFoodResources(query: string, directory: ResourceItem[]): ResourceIt
     'humane society'
   ];
 
-  // Array of grocery, pantry, and food-assistance terms used for relevance scoring
-  const groceryTerms = [
-    'food',
-    'grocery',
-    'groceries',
-    'pantry',
-    'pantries',
-    'hunger',
-    'meal',
-    'meals',
-    'food bank',
-    'food assistance',
-    'emergency food',
-    'fresh produce',
-    'food boxes',
-    'snap',
-    'ebt',
-    'nutrition'
-  ];
-
-  // Convert incoming user question to lowercase for case-insensitive matching
   const queryLower = query.toLowerCase();
+  const trimmedQuery = query.trim();
 
-  // Filter active directory ensuring only human food resources are included
   return directory
-    .filter(res => {
-      // Extract category string
+    .filter((res) => {
       const category = (res.category || '').toLowerCase();
-
-      // Aggregate all searchable text fields for this organization
       const searchableText = [
         res.name,
         res.categoryLabel,
         res.tagline,
         res.description,
         ...(res.keyServices || [])
-      ].join(' ').toLowerCase();
+      ]
+        .join(' ')
+        .toLowerCase();
 
-      // Check if resource belongs to the food domain
       const isFoodCategory =
         category === 'food' ||
         (res.categoryLabel || '').toLowerCase().includes('food');
+      const isPetResource =
+        category === 'animals' ||
+        petTerms.some((term) => searchableText.includes(term));
 
-      // Check if resource contains pet or animal shelter terms
-      const isPetResource = petTerms.some(term =>
-        searchableText.includes(term)
-      );
-
-      // Return true only if it is a food resource and NOT an animal service
       return isFoodCategory && !isPetResource;
     })
-    .map(res => {
-      // Combine text properties for keyword scoring
+    .map((res) => {
       const searchableText = [
         res.name,
         res.tagline,
         res.description,
         ...(res.keyServices || [])
-      ].join(' ').toLowerCase();
+      ]
+        .join(' ')
+        .toLowerCase();
 
-      // Initialize base food score
-      let score = 0;
-
-      // Add 5 points for each grocery term present in the listing
-      for (const term of groceryTerms) {
-        if (searchableText.includes(term)) {
-          score += 5;
-        }
+      let score = trimmedQuery ? scoreResourceMatch(res, trimmedQuery) : 0;
+      if (score === 0) {
+        score = scoreResourceMatch(res, 'food pantry groceries');
+      }
+      if (score <= 0) {
+        return { res, score: 0 };
       }
 
-      // Add 20 points if title explicitly mentions food pantry or emergency food
       if (/food pantry|food bank|emergency food/i.test(res.name)) {
-        score += 20;
+        score += 180;
       }
-
-      // Add 15 points if key services include fresh groceries or food boxes
-      if (/groceries|food boxes|fresh produce/i.test(
-        (res.keyServices || []).join(' ')
-      )) {
-        score += 15;
+      if (/groceries|food boxes|fresh produce/i.test((res.keyServices || []).join(' '))) {
+        score += 120;
       }
-
-      // Add 10 points if user requested emergency aid and resource handles urgent needs
+      if (queryLower.includes('emergency') && /emergency|immediate/i.test(searchableText)) {
+        score += 100;
+      }
       if (
-        queryLower.includes('emergency') &&
-        /emergency|immediate/i.test(searchableText)
+        (queryLower.includes('snap') ||
+          queryLower.includes('ebt') ||
+          queryLower.includes('food stamps')) &&
+        /snap|ebt|food stamps/i.test(searchableText)
       ) {
-        score += 10;
+        score += 150;
       }
 
-      // Add 15 points if user searched for government food benefits (SNAP/EBT) and provider offers help
-      if (
-        queryLower.includes('snap') ||
-        queryLower.includes('ebt') ||
-        queryLower.includes('food stamps')
-      ) {
-        if (/snap|ebt|food stamps/i.test(searchableText)) {
-          score += 15;
-        }
-      }
-
-      // Return resource paired with computed relevance score
       return { res, score };
     })
-    // Exclude resources with zero keyword hits
-    .filter(item => item.score > 0)
-    // Sort descending by highest relevance score
-    .sort((a, b) => b.score - a.score)
-    // Return sorted array of ResourceItem objects
-    .map(item => item.res);
+    .filter((item) => item.score > 0)
+    .sort((a, b) => {
+      const diff = b.score - a.score;
+      return diff !== 0 ? diff : a.res.name.localeCompare(b.res.name);
+    })
+    .map((item) => item.res);
 }
 
 // Supported sizing presets for the chatbot dialog plus custom drag dimensions
@@ -547,10 +512,18 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
   // Controls visibility of the collapsible search tips box above the input bar
   const [showSearchTips, setShowSearchTips] = useState(false);
 
+  // Build live active vocabulary for chatbot typo correction
+  const chatbotVocabulary = useMemo(
+    () => buildSearchVocabulary(resources, []),
+    [resources]
+  );
+
   // Stores the active reply delay timer ID for safe cleanup and cancellation
   const timerRef = useRef<number | null>(null);
-  // Ref pointing to the dialog container for measuring bounds during drag-resize
-  const dialogRef = useRef<HTMLDivElement>(null);
+  // Accessible focus trap and Escape dismissal ref pointing to the dialog container
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen, {
+    onClose: () => setIsOpen(false)
+  });
   // Ref pointing to the scrollable message thread container
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   // Map of message IDs to their rendered DOM nodes for targeted jump-to-answer scrolling
@@ -782,7 +755,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
         // Combine follow-up questions with the prior topic and immediately autocorrect spelling
         const rawSearchQuery =
           isFollowUp && lastTopic ? `${lastTopic} ${query}` : query;
-        const auto = autocorrectQuery(rawSearchQuery);
+        const auto = autocorrectQuery(rawSearchQuery, chatbotVocabulary);
         const searchQuery = auto.wasCorrected ? auto.correctedQuery : rawSearchQuery;
 
         // Run local rule-based category and keyword matching
@@ -946,6 +919,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
         <div
           ref={dialogRef}
           role="dialog"
+          aria-modal="true"
           aria-label="CivicBridge Interactive Guide"
           style={
             sizeMode === 'custom' && customSize
@@ -1501,7 +1475,7 @@ export const CivicChatbot: React.FC<CivicChatbotProps> = ({
               onChange={e => {
                 const next = e.target.value;
                 if (/[\s,.;!?]$/.test(next)) {
-                  const auto = autocorrectQuery(next);
+                  const auto = autocorrectQuery(next, chatbotVocabulary);
                   setInputMessage(auto.wasCorrected ? auto.correctedQuery : next);
                   return;
                 }

@@ -5,6 +5,7 @@ import { X, Trash2 } from 'lucide-react';
 // Import AdminFeedbackRecord and UserFeedback status type
 import type { AdminFeedbackRecord } from '../../../types/admin';
 import type { UserFeedback } from '../../../types';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 // Props accepted by FeedbackDetails modal
 interface FeedbackDetailsProps {
@@ -23,6 +24,8 @@ export const FeedbackDetails: React.FC<FeedbackDetailsProps> = ({
   onRequestDelete,
   onClose
 }) => {
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(feedback), { onClose });
+
   if (!feedback) return null;
 
   const isBusy = busyId === feedback.id;
@@ -33,8 +36,13 @@ export const FeedbackDetails: React.FC<FeedbackDetailsProps> = ({
       aria-modal="true"
       aria-labelledby="feedback-details-heading"
       className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+      onClick={onClose}
     >
-      <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="bg-white border border-stone-200 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4">
           <h2 id="feedback-details-heading" className="text-lg font-bold font-serif text-stone-900">
             Feedback Submission Details

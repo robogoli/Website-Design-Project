@@ -943,16 +943,34 @@ export function scoreEventMatch(event: CommunityEvent, query: string): number {
 }
 
 // Suggest clickable category labels or corrections when a search yields zero matches
-export function suggestSearchCorrections(query: string): Array<{ id: CategoryType; label: string }> {
+export function suggestSearchCorrections(
+  query: string,
+  resources?: ReadonlyArray<ResourceItem>,
+  categories: ReadonlyArray<{ id: CategoryType; label: string }> = CATEGORIES
+): Array<{ id: CategoryType; label: string }> {
   const qLower = normalizeSearchText(query);
-  const nonAllCategories = CATEGORIES.filter(c => c.id !== 'all');
+  const nonAllCategories = categories.filter((c) => c.id !== 'all');
+
+  const activeCategoryCounts = new Map<CategoryType, number>();
+  if (resources && resources.length > 0) {
+    for (const item of resources) {
+      const meta = item as ResourceItem & { published?: boolean; archived?: boolean };
+      if (meta.published === false || meta.archived === true) continue;
+      activeCategoryCounts.set(item.category, (activeCategoryCounts.get(item.category) ?? 0) + 1);
+    }
+  }
+
+  const eligibleCategories =
+    resources && resources.length > 0
+      ? nonAllCategories.filter((c) => (activeCategoryCounts.get(c.id) ?? 0) > 0)
+      : nonAllCategories;
 
   if (!qLower) {
-    return nonAllCategories.slice(0, 4).map(c => ({ id: c.id as CategoryType, label: c.label }));
+    return eligibleCategories.slice(0, 4).map((c) => ({ id: c.id as CategoryType, label: c.label }));
   }
 
   const tokens = extractWords(qLower);
-  const scored = nonAllCategories.map(cat => {
+  const scored = eligibleCategories.map((cat) => {
     let bestScore = 0;
     const labelWords = extractWords(cat.label);
 
@@ -964,7 +982,7 @@ export function suggestSearchCorrections(query: string): Array<{ id: CategoryTyp
       }
     }
 
-    const aliasGroup = CATEGORY_ALIASES.find(a => a.category === cat.id);
+    const aliasGroup = CATEGORY_ALIASES.find((a) => a.category === cat.id);
     if (aliasGroup) {
       for (const term of aliasGroup.terms) {
         for (const token of tokens) {
@@ -976,11 +994,29 @@ export function suggestSearchCorrections(query: string): Array<{ id: CategoryTyp
       }
     }
 
+    if (resources && resources.length > 0) {
+      for (const item of resources) {
+        if (item.category !== cat.id) continue;
+        const meta = item as ResourceItem & { published?: boolean; archived?: boolean };
+        if (meta.published === false || meta.archived === true) continue;
+        const itemWords = extractWords(`${item.name} ${item.tagline}`);
+        for (const token of tokens) {
+          for (const word of itemWords) {
+            if (word.length < 4 || token.length < 4) continue;
+            const dist = damerauDistance(token, word);
+            if (dist <= 2) {
+              bestScore = Math.max(bestScore, 11 - dist * 2);
+            }
+          }
+        }
+      }
+    }
+
     return { id: cat.id as CategoryType, label: cat.label, score: bestScore };
   });
 
   return scored
-    .filter(s => s.score >= 4)
+    .filter((s) => s.score >= 4)
     .sort((a, b) => b.score - a.score)
     .slice(0, 4)
     .map(({ id, label }) => ({ id, label }));
@@ -1185,8 +1221,17 @@ export interface AutocorrectResult {
   isReadyForInlineCommit: boolean;
 }
 
-// Build a weighted vocabulary of real directory and event search terms once at module startup
-const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_LIST, priorityTerms: PRIORITY_SEARCH_TERMS } = (() => {
+// Dynamic vocabulary built from currently active, published, non-archived resources & events
+export interface SearchVocabulary {
+  dictionarySet: Set<string>;
+  dictionaryEntries: Array<[string, number]>;
+  priorityTerms: Set<string>;
+}
+
+export function buildSearchVocabulary(
+  resources: ReadonlyArray<ResourceItem> = COMMUNITY_RESOURCES,
+  events: ReadonlyArray<CommunityEvent> = COMMUNITY_EVENTS
+): SearchVocabulary {
   const freq = new Map<string, number>();
   const priority = new Set<string>();
 
@@ -1198,27 +1243,33 @@ const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_
     if (isPriority) priority.add(clean);
   };
 
-  for (const item of COMMUNITY_RESOURCES) {
+  for (const item of resources) {
+    const meta = item as ResourceItem & { published?: boolean; archived?: boolean };
+    if (meta.published === false || meta.archived === true) continue;
+
     const textFields = [
       { text: item.name, weight: 4, isPriority: true },
       { text: item.categoryLabel, weight: 8, isPriority: true },
       { text: item.district, weight: 5, isPriority: true },
       { text: item.tagline, weight: 2, isPriority: false },
       { text: item.description, weight: 1, isPriority: false },
-      { text: item.keyServices.join(' '), weight: 3, isPriority: true },
+      { text: (item.keyServices || []).join(' '), weight: 3, isPriority: true },
       { text: item.eligibility, weight: 1, isPriority: false },
-      { text: item.languages.join(' '), weight: 3, isPriority: true },
+      { text: (item.languages || []).join(' '), weight: 3, isPriority: true },
       { text: item.cost, weight: 2, isPriority: false }
     ];
 
     for (const field of textFields) {
-      for (const word of extractWords(field.text)) {
+      for (const word of extractWords(field.text || '')) {
         addWord(word, field.weight, field.isPriority);
       }
     }
   }
 
-  for (const evt of COMMUNITY_EVENTS) {
+  for (const evt of events) {
+    const meta = evt as CommunityEvent & { published?: boolean };
+    if (meta.published === false) continue;
+
     const eventFields = [
       { text: evt.title, weight: 4, isPriority: true },
       { text: evt.organizer, weight: 3, isPriority: true },
@@ -1227,7 +1278,7 @@ const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_
       { text: evt.district, weight: 3, isPriority: false }
     ];
     for (const field of eventFields) {
-      for (const word of extractWords(field.text)) {
+      for (const word of extractWords(field.text || '')) {
         addWord(word, field.weight, field.isPriority);
       }
     }
@@ -1262,7 +1313,13 @@ const { dictionarySet: DIRECTORY_VOCABULARY, dictionaryEntries: DIRECTORY_VOCAB_
     dictionaryEntries: Array.from(freq.entries()),
     priorityTerms: priority
   };
-})();
+}
+
+// Baseline default vocabulary retained as fast fallback when callers omit live directory items
+const DEFAULT_SEARCH_VOCABULARY: SearchVocabulary = buildSearchVocabulary(
+  COMMUNITY_RESOURCES,
+  COMMUNITY_EVENTS
+);
 
 // Preserve initial capital letter or all-caps styling when substituting a corrected token
 function matchWordCasing(original: string, replacement: string): string {
@@ -1283,7 +1340,10 @@ function isLikelyCompleteTypo(originalLower: string, correctedLower: string): bo
 }
 
 // Resolve a single lowercase token to its best valid dictionary spelling if it is a clear typo
-function autocorrectSingleToken(tokenLower: string): string | null {
+function autocorrectSingleToken(
+  tokenLower: string,
+  vocabulary: SearchVocabulary = DEFAULT_SEARCH_VOCABULARY
+): string | null {
   if (tokenLower.length < 4 || /^\d+$/.test(tokenLower)) return null;
 
   if (KNOWN_TYPO_CORRECTIONS[tokenLower]) {
@@ -1294,13 +1354,15 @@ function autocorrectSingleToken(tokenLower: string): string | null {
     return null;
   }
 
+  const { dictionarySet, dictionaryEntries, priorityTerms } = vocabulary;
+
   // Leave valid dictionary words and their plural/singular inflections untouched
-  if (DIRECTORY_VOCABULARY.has(tokenLower) || DIRECTORY_VOCABULARY.has(singularizeWord(tokenLower))) {
+  if (dictionarySet.has(tokenLower) || dictionarySet.has(singularizeWord(tokenLower))) {
     return null;
   }
 
   // Do not interrupt valid partial prefixes while the user is still typing a real word
-  for (const [word] of DIRECTORY_VOCAB_LIST) {
+  for (const [word] of dictionaryEntries) {
     if (word.startsWith(tokenLower)) {
       return null;
     }
@@ -1310,7 +1372,7 @@ function autocorrectSingleToken(tokenLower: string): string | null {
   let bestCandidate: string | null = null;
   let bestRank = -Infinity;
 
-  for (const [candidate, frequency] of DIRECTORY_VOCAB_LIST) {
+  for (const [candidate, frequency] of dictionaryEntries) {
     if (candidate.length < 4) continue;
     if (Math.abs(candidate.length - tokenLower.length) > maxDist) continue;
 
@@ -1327,7 +1389,7 @@ function autocorrectSingleToken(tokenLower: string): string | null {
     if (dist === 2 && tokenLower.length < 8) continue;
 
     let rank = (maxDist - dist) * 100 + Math.min(frequency, 60);
-    if (PRIORITY_SEARCH_TERMS.has(candidate)) rank += 45;
+    if (priorityTerms.has(candidate)) rank += 45;
     if (sameStart) rank += 20;
     if (tokenLower.endsWith('s') === candidate.endsWith('s')) rank += 18;
     rank -= Math.abs(candidate.length - tokenLower.length) * 4;
@@ -1342,7 +1404,10 @@ function autocorrectSingleToken(tokenLower: string): string | null {
 }
 
 // Immediately autocorrect misspelled words across a query string while preserving formatting
-export function autocorrectQuery(query: string): AutocorrectResult {
+export function autocorrectQuery(
+  query: string,
+  vocabulary: SearchVocabulary = DEFAULT_SEARCH_VOCABULARY
+): AutocorrectResult {
   if (!query || !query.trim()) {
     return {
       originalQuery: query,
@@ -1358,7 +1423,7 @@ export function autocorrectQuery(query: string): AutocorrectResult {
 
   const correctedQuery = query.replace(/[A-Za-z0-9]+/g, (word, offset: number) => {
     const lower = word.toLowerCase();
-    const replacement = autocorrectSingleToken(lower);
+    const replacement = autocorrectSingleToken(lower, vocabulary);
     if (!replacement || replacement === lower) {
       return word;
     }

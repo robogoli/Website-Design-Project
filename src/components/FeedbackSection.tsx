@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 // Import UserFeedback interface defining community note fields
 import { UserFeedback } from '../types';
+// Import shared accessible pagination controls
+import { PaginationControls } from './PaginationControls';
 // Import privacy-safe UX analytics tracker
 import { uxAnalytics } from '../utils/uxAnalytics';
 
@@ -81,6 +83,20 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
   const feedRef = useRef<HTMLDivElement>(null);
   // Ref holding auto-dismiss timeout so unmount clears pending timers cleanly
   const successTimerRef = useRef<number | null>(null);
+  // Active feed pagination page
+  const FEEDBACK_PAGE_SIZE = 15;
+  const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filterType]);
+
+  const totalPages = Math.max(1, Math.ceil(feedbacks.length / FEEDBACK_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedFeedbacks = feedbacks.slice(
+    (safePage - 1) * FEEDBACK_PAGE_SIZE,
+    safePage * FEEDBACK_PAGE_SIZE
+  );
 
   useEffect(() => {
     return () => {
@@ -482,7 +498,7 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
               </div>
 
               <span className="text-[11px] text-stone-500 font-mono">
-                Showing {feedbacks.length} notes
+                Showing {paginatedFeedbacks.length} of {feedbacks.length} notes
               </span>
             </div>
 
@@ -509,7 +525,7 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
                   No neighbor notes found in this filter yet.
                 </div>
               ) : (
-                feedbacks.map((item) => (
+                paginatedFeedbacks.map((item) => (
                   // Individual neighbor note article card
                   <article
                     key={item.id}
@@ -598,6 +614,18 @@ export const FeedbackSection: React.FC<FeedbackSectionProps> = ({
                 ))
               )}
             </div>
+
+            <PaginationControls
+              currentPage={safePage}
+              totalItems={feedbacks.length}
+              pageSize={FEEDBACK_PAGE_SIZE}
+              onPageChange={(nextPage) => {
+                setCurrentPage(nextPage);
+                feedRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              itemLabel="neighbor notes"
+              ariaLabel="Community board pagination"
+            />
           </div>
         </aside>
       </div>

@@ -1,9 +1,11 @@
 // Import React for rendering the private admin notes list with pin, completion, and delete actions
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 // Import Pin, CheckCircle2, Circle, Edit2, Trash2, CalendarClock icons
 import { Pin, CheckCircle2, Circle, Edit2, Trash2, CalendarClock } from 'lucide-react';
 // Import AdminNote type
 import type { AdminNote } from '../../../types/admin';
+// Import shared accessible pagination controls
+import { PaginationControls } from '../../PaginationControls';
 
 // Props accepted by NotesList
 interface NotesListProps {
@@ -26,6 +28,18 @@ export const NotesList: React.FC<NotesListProps> = ({
   onToggleComplete,
   onRequestDelete
 }) => {
+  const PAGE_SIZE = 12;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(notes.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedNotes = notes.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   if (isLoading) {
     return (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -48,9 +62,10 @@ export const NotesList: React.FC<NotesListProps> = ({
   }
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-      {notes.map((note) => {
-        const isBusy = busyId === note.id;
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {paginatedNotes.map((note) => {
+          const isBusy = busyId === note.id;
 
         return (
           <article
@@ -150,6 +165,15 @@ export const NotesList: React.FC<NotesListProps> = ({
           </article>
         );
       })}
+      </div>
+      <PaginationControls
+        currentPage={safePage}
+        totalItems={notes.length}
+        pageSize={PAGE_SIZE}
+        onPageChange={setCurrentPage}
+        itemLabel="notes"
+        ariaLabel="Admin notes pagination"
+      />
     </div>
   );
 };

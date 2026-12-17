@@ -10,8 +10,10 @@ import { CATEGORIES, CATEGORY_LABELS, COMMUNITY_EVENTS } from '../data/mockData'
 // Import Supabase client and published events fetcher
 import { supabase } from '../utils/supabase';
 import { fetchPublishedEvents } from '../utils/adminApi';
-// Import unified relevance scorer and typo autocorrect helper
-import { autocorrectQuery, scoreEventMatch } from '../utils/resourceSearch';
+// Import unified relevance scorer, live vocabulary builder, and typo autocorrect helper
+import { autocorrectQuery, buildSearchVocabulary, scoreEventMatch } from '../utils/resourceSearch';
+// Import shared accessible pagination controls
+import { PaginationControls } from './PaginationControls';
 // Import accessible focus-trap hook for event details dialog
 import { useFocusTrap } from '../hooks/useFocusTrap';
 // Import privacy-safe UX analytics tracker
@@ -139,24 +141,26 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
   const [selectedCategory, setSelectedCategory] = useState<CategoryType | 'all'>('all');
   // Toggle hiding past events when viewing upcoming gatherings
   const [upcomingOnly, setUpcomingOnly] = useState(true);
+  // Active pagination page for event results
+  const EVENTS_PAGE_SIZE = 18;
+  const [currentPage, setCurrentPage] = useState(1);
   // Active event inspected in the Event Details dialog
   const [activeEvent, setActiveEvent] = useState<AdminEventRecord | null>(null);
-  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(activeEvent));
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(activeEvent), {
+    onClose: () => setActiveEvent(null)
+  });
   const lastTrackedEventSearchRef = useRef('');
   const suppressBlurSubmitRef = useRef(false);
 
-  useEffect(() => {
-    if (!activeEvent) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setActiveEvent(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeEvent]);
+  const eventVocabulary = useMemo(
+    () => buildSearchVocabulary([], eventsList),
+    [eventsList]
+  );
 
-  const autocorrectResult = useMemo(() => autocorrectQuery(searchQuery), [searchQuery]);
+  const autocorrectResult = useMemo(
+    () => autocorrectQuery(searchQuery, eventVocabulary),
+    [searchQuery, eventVocabulary]
+  );
   const isAutocorrectBypassed =
     bypassedLiteralQuery !== null && bypassedLiteralQuery === searchQuery;
   const effectiveSearchQuery =
@@ -234,8 +238,19 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
     });
   }, [effectiveSearchQuery, filteredEvents.length, autocorrectResult.wasCorrected, isAutocorrectBypassed]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [effectiveSearchQuery, selectedDistrict, selectedCategory, upcomingOnly]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredEvents.length / EVENTS_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedEvents = useMemo(() => {
+    const start = (safePage - 1) * EVENTS_PAGE_SIZE;
+    return filteredEvents.slice(start, start + EVENTS_PAGE_SIZE);
+  }, [filteredEvents, safePage]);
+
   const handleEventSearchSubmit = (trigger: 'enter' | 'blur', rawQuery: string) => {
-    const auto = autocorrectQuery(rawQuery);
+    const auto = autocorrectQuery(rawQuery, eventVocabulary);
     const resolved =
       auto.wasCorrected && !isAutocorrectBypassed ? auto.correctedQuery : rawQuery;
     const trimmed = resolved.trim();
@@ -526,7 +541,8 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
 
       {/* Vertical stack of matching community event cards */}
       <div className="space-y-4">
-        {filteredEvents.map((evt, evtIndex) => {
+        {paginatedEvents.map((evt, evtIndex) => {
+          const globalIndex = (safePage - 1) * EVENTS_PAGE_SIZE + evtIndex;
           // Determine calendar recency pill relative to the visitor's current date
           const recencyBadge = getEventRecencyBadge(evt.date);
           return (
@@ -605,7 +621,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
               <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleOpenEvent(evt, evtIndex, 'events_list')}
+                  onClick={() => handleOpenEvent(evt, globalIndex, 'events_list')}
                   aria-haspopup="dialog"
                   className="btn btn-outline text-xs whitespace-nowrap cursor-pointer"
                 >
@@ -630,7 +646,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                           title: evt.title,
                           searchQuery: q,
                           searchResultsCount: filteredEvents.length,
-                          resultPosition: evtIndex + 1,
+                          resultPosition: globalIndex + 1,
                           pagePath: '/events'
                         });
                       }
@@ -659,7 +675,7 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                         title: evt.title,
                         searchQuery: q,
                         searchResultsCount: filteredEvents.length,
-                        resultPosition: evtIndex + 1,
+                        resultPosition: globalIndex + 1,
                         pagePath: '/events'
                       });
                     }
@@ -702,6 +718,18 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
             </button>
           </div>
         )}
+
+        <PaginationControls
+          currentPage={safePage}
+          totalItems={filteredEvents.length}
+          pageSize={EVENTS_PAGE_SIZE}
+          onPageChange={(nextPage) => {
+            setCurrentPage(nextPage);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          itemLabel="events"
+          ariaLabel="Community events pagination"
+        />
       </div>
 
       {/* Event Details Modal */}
@@ -777,6 +805,29 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 <PhoneCall className="w-4 h-4 text-stone-500 shrink-0" aria-hidden="true" />
                 <span className="font-mono font-semibold">{activeEvent.contactPhone}</span>
               </div>
+              {activeEvent.isVerified === true && (activeEvent.verificationSource || activeEvent.sourceUrl) && (
+                <div className="flex items-start gap-2 pt-1.5 border-t border-stone-200/80">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    {activeEvent.verificationSource && (
+                      <p className="text-stone-700">
+                        <span className="font-semibold">Verified by:</span> {activeEvent.verificationSource}
+                      </p>
+                    )}
+                    {activeEvent.sourceUrl && /^https?:\/\//i.test(activeEvent.sourceUrl) && (
+                      <a
+                        href={activeEvent.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-amber-900 hover:underline inline-flex items-center gap-1 font-semibold"
+                      >
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        <span>View verification source</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {(activeEvent.freeRefreshments || activeEvent.childcareAvailable || (activeEvent.languages && activeEvent.languages.length > 0)) && (

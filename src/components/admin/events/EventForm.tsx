@@ -1,16 +1,33 @@
 // Import React and state hooks for controlled event creation and editing
 import React, { useState } from 'react';
 // Import Close icon and spinner
-import { X, Loader2 } from 'lucide-react';
+import { X, Loader2, Info } from 'lucide-react';
 // Import categories and AdminEventRecord type
 import { CATEGORIES } from '../../../data/mockData';
 import type { CategoryType, DistrictType } from '../../../types';
 import type { AdminEventRecord } from '../../../types/admin';
 import { formatVerificationStamp } from '../../../utils/adminApi';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import {
+  applyVerificationToggleState,
+  createInitialEventVerificationState,
+  isSafeHttpUrl,
+  resolveSubmittedVerificationMetadata,
+  validateVerifiedEventMetadata,
+  type EventVerificationState
+} from '../../../utils/verification';
+
+export {
+  applyVerificationToggleState,
+  createInitialEventVerificationState,
+  resolveSubmittedVerificationMetadata,
+  type EventVerificationState
+};
 
 // Props passed to EventForm modal
 interface EventFormProps {
   initialEvent: AdminEventRecord | null;
+  initialNotice?: string;
   onSave: (eventItem: AdminEventRecord, isNew: boolean) => Promise<void>;
   onClose: () => void;
 }
@@ -24,24 +41,16 @@ const DISTRICT_OPTIONS: Exclude<DistrictType, 'all'>[] = [
   'Countywide / Regional'
 ];
 
-// Validate optional registration URLs to prevent unsafe schemes
-function isSafeHttpUrl(url: string): boolean {
-  if (!url.trim()) return true;
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 // Accessible modal dialog supporting adding and editing community events
 export const EventForm: React.FC<EventFormProps> = ({
   initialEvent,
+  initialNotice,
   onSave,
   onClose
 }) => {
   const isNew = !initialEvent;
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, { onClose });
+  const initialVerification = createInitialEventVerificationState(initialEvent);
 
   const [title, setTitle] = useState(initialEvent?.title ?? '');
   const [category, setCategory] = useState<CategoryType>(initialEvent?.category ?? 'food');
@@ -71,7 +80,14 @@ export const EventForm: React.FC<EventFormProps> = ({
   const [childcareAvailable, setChildcareAvailable] = useState(
     initialEvent?.childcareAvailable ?? false
   );
-  const [isVerified, setIsVerified] = useState(initialEvent?.isVerified ?? false);
+  const [isVerified, setIsVerified] = useState(initialVerification.isVerified);
+  const [verificationDate, setVerificationDate] = useState(
+    initialVerification.verificationDate
+  );
+  const [verificationSource, setVerificationSource] = useState(
+    initialVerification.verificationSource
+  );
+  const [sourceUrl, setSourceUrl] = useState(initialVerification.sourceUrl);
   const [published, setPublished] = useState(initialEvent?.published ?? true);
 
   const [isSaving, setIsSaving] = useState(false);
@@ -88,6 +104,17 @@ export const EventForm: React.FC<EventFormProps> = ({
 
     if (!isSafeHttpUrl(registrationLink)) {
       setErrorMessage('Registration link must begin with http:// or https://');
+      return;
+    }
+
+    const verificationError = validateVerifiedEventMetadata({
+      isVerified,
+      verificationDate,
+      verificationSource,
+      sourceUrl
+    });
+    if (verificationError) {
+      setErrorMessage(verificationError);
       return;
     }
 
@@ -108,6 +135,13 @@ export const EventForm: React.FC<EventFormProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const submittedVerification = resolveSubmittedVerificationMetadata({
+      isVerified,
+      verificationDate,
+      verificationSource,
+      sourceUrl
+    });
+
     const record: AdminEventRecord = {
       id: generatedId,
       title: title.trim(),
@@ -122,16 +156,13 @@ export const EventForm: React.FC<EventFormProps> = ({
       organizer: organizer.trim(),
       contactPhone: contactPhone.trim() || '(770) 781-2101',
       registrationLink: registrationLink.trim() || undefined,
+      sourceUrl: submittedVerification.sourceUrl,
       freeRefreshments,
       childcareAvailable,
       languages: languages.length > 0 ? languages : ['English'],
-      isVerified,
-      verificationDate: isVerified
-        ? initialEvent?.verificationDate || formatVerificationStamp()
-        : undefined,
-      verificationSource: isVerified
-        ? initialEvent?.verificationSource || 'CivicBridge Admin Review'
-        : undefined,
+      isVerified: submittedVerification.isVerified,
+      verificationDate: submittedVerification.verificationDate,
+      verificationSource: submittedVerification.verificationSource,
       published
     };
 
@@ -153,8 +184,13 @@ export const EventForm: React.FC<EventFormProps> = ({
       aria-modal="true"
       aria-labelledby="event-form-heading"
       className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+      onClick={onClose}
     >
-      <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div
+        ref={dialogRef}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white border border-stone-200 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+      >
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4">
           <h2 id="event-form-heading" className="text-lg font-bold font-serif text-stone-900">
             {isNew ? 'Add Community Event' : `Edit Event: ${initialEvent.title}`}
@@ -170,6 +206,12 @@ export const EventForm: React.FC<EventFormProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4 text-sm">
+          {initialNotice && !errorMessage && (
+            <div role="status" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs font-medium flex items-start gap-2">
+              <Info className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{initialNotice}</span>
+            </div>
+          )}
           {errorMessage && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
               {errorMessage}
@@ -352,6 +394,62 @@ export const EventForm: React.FC<EventFormProps> = ({
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl"
               />
             </div>
+            <div className="space-y-1">
+              <label htmlFor="evt-ver-date" className="font-semibold text-stone-800 block">
+                Verification Date Label {isVerified ? '*' : ''}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="evt-ver-date"
+                  type="text"
+                  disabled={!isVerified}
+                  required={isVerified}
+                  value={verificationDate}
+                  onChange={(e) => setVerificationDate(e.target.value)}
+                  placeholder="Verified Dec 16, 2026"
+                  className="flex-1 px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={!isVerified}
+                  onClick={() => setVerificationDate(formatVerificationStamp())}
+                  className="px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Today
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="evt-ver-source" className="font-semibold text-stone-800 block">
+                Verification Source {isVerified ? '*' : ''}
+              </label>
+              <input
+                id="evt-ver-source"
+                type="text"
+                disabled={!isVerified}
+                required={isVerified}
+                value={verificationSource}
+                onChange={(e) => setVerificationSource(e.target.value)}
+                placeholder="Organizer Confirmation / Official Flyer"
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
+              />
+            </div>
+
+            <div className="sm:col-span-2 space-y-1">
+              <label htmlFor="evt-source-url" className="font-semibold text-stone-800 block">
+                Public Verification Source URL
+              </label>
+              <input
+                id="evt-source-url"
+                type="url"
+                disabled={!isVerified}
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-stone-200">
@@ -369,7 +467,16 @@ export const EventForm: React.FC<EventFormProps> = ({
               <input
                 type="checkbox"
                 checked={isVerified}
-                onChange={(e) => setIsVerified(e.target.checked)}
+                onChange={(e) => {
+                  const next = applyVerificationToggleState(
+                    { isVerified, verificationDate, verificationSource, sourceUrl },
+                    e.target.checked
+                  );
+                  setIsVerified(next.isVerified);
+                  setVerificationDate(next.verificationDate);
+                  setVerificationSource(next.verificationSource);
+                  setSourceUrl(next.sourceUrl);
+                }}
                 className="h-4 w-4 accent-amber-900"
               />
               <span>Verified Event Listing</span>

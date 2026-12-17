@@ -9,6 +9,7 @@ import type { UserFeedback } from '../../../types';
 import { FeedbackFilters } from '../feedback/FeedbackFilters';
 import { FeedbackTable } from '../feedback/FeedbackTable';
 import { FeedbackDetails } from '../feedback/FeedbackDetails';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 // Props passed into FeedbackPage from AdminDashboard
 interface FeedbackPageProps {
@@ -41,6 +42,17 @@ export const FeedbackPage: React.FC<FeedbackPageProps> = ({
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const deleteSingleRef = useFocusTrap<HTMLDivElement>(Boolean(deletingFeedback), {
+    onClose: () => {
+      if (!isDeleting) setDeletingFeedback(null);
+    }
+  });
+  const deleteAllRef = useFocusTrap<HTMLDivElement>(confirmDeleteAllOpen, {
+    onClose: () => {
+      if (!isDeletingAll) setConfirmDeleteAllOpen(false);
+    }
+  });
 
   // Filter feedback submissions cleanly
   const filteredFeedbacks = useMemo(() => {
@@ -179,8 +191,15 @@ export const FeedbackPage: React.FC<FeedbackPageProps> = ({
           aria-modal="true"
           aria-labelledby="delete-feedback-heading"
           className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeleting) setDeletingFeedback(null);
+          }}
         >
-          <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl">
+          <div
+            ref={deleteSingleRef}
+            className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
                 <AlertTriangle className="w-5 h-5" aria-hidden="true" />
@@ -224,8 +243,15 @@ export const FeedbackPage: React.FC<FeedbackPageProps> = ({
           aria-modal="true"
           aria-labelledby="delete-all-feedback-heading"
           className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeletingAll) setConfirmDeleteAllOpen(false);
+          }}
         >
-          <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl">
+          <div
+            ref={deleteAllRef}
+            className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
                 <AlertTriangle className="w-5 h-5" aria-hidden="true" />

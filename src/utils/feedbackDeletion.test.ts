@@ -25,7 +25,7 @@ function toFeedbackRows(items: typeof INITIAL_COMMUNITY_FEEDBACKS): FeedbackRow[
   }));
 }
 
-function runTests() {
+async function runTests() {
   // 1. Delete one baseline feedback record -> refresh stays deleted (Supabase authoritative, never merges baseline)
   {
     const afterSingleDelete = toFeedbackRows(INITIAL_COMMUNITY_FEEDBACKS).filter(
@@ -183,7 +183,87 @@ function runTests() {
     assert.ok(adminSql.includes('CREATE TABLE IF NOT EXISTS public.deleted_baseline_feedbacks'));
   }
 
-  console.log('All feedbackDeletion tests passed (8/8 suites).');
+  // 9. Executed Supabase contract: recordDeletedBaselineFeedbackIds propagates RLS errors and deleteAllFeedbackSubmissions chunks bulk deletes
+  await (async () => {
+    const { supabase } = await import('./supabase');
+    const { deleteAllFeedbackSubmissions, recordDeletedBaselineFeedbackIds } = await import('./adminApi');
+
+    const originalFrom = supabase.from.bind(supabase);
+    try {
+      // Case A: Non-missing error from deleted_baseline_feedbacks upsert must reject (not silently succeed)
+      (supabase as unknown as { from: (table: string) => unknown }).from = () => ({
+        upsert: async () => ({ error: { code: '42501', message: 'permission denied for deleted_baseline_feedbacks' } })
+      });
+
+      await assert.rejects(
+        () => recordDeletedBaselineFeedbackIds(['fb-1']),
+        (err: unknown) =>
+          Boolean(
+            err &&
+              typeof err === 'object' &&
+              (err as { code?: string }).code === '42501' &&
+              /permission denied/.test((err as { message?: string }).message ?? '')
+          ),
+        'recordDeletedBaselineFeedbackIds must propagate non-missing-table errors'
+      );
+
+      // Case B: deleteAllFeedbackSubmissions paginates IDs, deletes in 200-row chunks, checks count=0, and records tombstones
+      const syntheticIds = Array.from({ length: 245 }, (_, i) => `fb-bulk-${i}`);
+      const deletedChunks: string[][] = [];
+      let recordedTombstones: string[] = [];
+
+      (supabase as unknown as { from: (table: string) => unknown }).from = (table: string) => {
+        if (table === 'community_feedbacks') {
+          return {
+            select: (_cols: string, opts?: { count?: string; head?: boolean }) => {
+              if (opts?.head) {
+                return Promise.resolve({ count: 0, error: null });
+              }
+              return {
+                range: async (from: number, to: number) => ({
+                  data: syntheticIds.slice(from, to + 1).map((id) => ({ id })),
+                  error: null
+                })
+              };
+            },
+            delete: () => ({
+              in: (_col: string, chunk: string[]) => {
+                deletedChunks.push(chunk);
+                return {
+                  select: async () => ({ data: chunk.map((id) => ({ id })), error: null })
+                };
+              }
+            })
+          };
+        }
+        if (table === 'deleted_baseline_feedbacks') {
+          return {
+            upsert: async (rows: Array<{ feedback_id: string }>) => {
+              recordedTombstones = rows.map((r) => r.feedback_id);
+              return { error: null };
+            }
+          };
+        }
+        return originalFrom(table);
+      };
+
+      const deletedCount = await deleteAllFeedbackSubmissions();
+      assert.equal(deletedCount, 245);
+      assert.deepEqual(
+        deletedChunks.map((c) => c.length),
+        [200, 45],
+        'Bulk feedback deletion must chunk .in() filters at <= 200 IDs'
+      );
+      assert.ok(recordedTombstones.includes('fb-bulk-0') && recordedTombstones.includes('fb-1'));
+    } finally {
+      (supabase as unknown as { from: typeof supabase.from }).from = originalFrom;
+    }
+  })();
+
+  console.log('All feedbackDeletion tests passed (9/9 suites).');
 }
 
-runTests();
+runTests().catch((err) => {
+  console.error('Feedback deletion test failure:', err);
+  process.exit(1);
+});

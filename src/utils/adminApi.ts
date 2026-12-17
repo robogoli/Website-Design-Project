@@ -16,14 +16,60 @@ import type {
   AdminNote,
   AdminResourceRecord,
   AdminSchemaStatus,
+  BaselineEventImportPreview,
+  BaselineResourceImportPreview,
+  BaselineSyncResult,
   SiteStatsSnapshot
 } from '../types/admin';
 import type { UxAnalyticsEventRow } from '../types/analytics';
+import {
+  computeBaselineImportPlan,
+  mergeDeletedEventMirror,
+  mergeDeletedResourceMirror,
+  readDeletedEventMirror,
+  readDeletedResourceMirror,
+  removeDeletedEventMirror,
+  removeDeletedResourceMirror
+} from './baselineSync';
 import {
   filterEligibleBaselineFeedback,
   readDeletedFeedbackMirror,
   writeDeletedFeedbackMirror
 } from './feedbackSync';
+
+const POSTGREST_PAGE_SIZE = 1000;
+const BASELINE_RESOURCE_IDS = new Set(COMMUNITY_RESOURCES.map((r) => r.id));
+const BASELINE_EVENT_IDS = new Set(COMMUNITY_EVENTS.map((e) => e.id));
+
+// Fetch all rows across PostgREST 1000-row limits using bounded .range() slices
+async function fetchAllPages<Row>(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: Row[] | null; error: unknown }>,
+  maxRows = 25000
+): Promise<{ rows: Row[]; tableMissing: boolean }> {
+  const allRows: Row[] = [];
+  let offset = 0;
+
+  while (allRows.length < maxRows) {
+    const batchTarget = Math.min(POSTGREST_PAGE_SIZE, maxRows - allRows.length);
+    const { data, error } = await fetchPage(offset, offset + batchTarget - 1);
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        return { rows: [], tableMissing: true };
+      }
+      throw error;
+    }
+
+    const batch = (data ?? []) as Row[];
+    allRows.push(...batch);
+    if (batch.length < batchTarget) {
+      break;
+    }
+    offset += batch.length;
+  }
+
+  return { rows: allRows, tableMissing: false };
+}
 
 // Raw snake_case shape stored in public.community_resources
 interface ResourceDbRow {
@@ -73,6 +119,7 @@ interface EventDbRow {
   organizer: string;
   contact_phone: string;
   registration_link?: string | null;
+  source_url?: string | null;
   free_refreshments?: boolean | null;
   childcare_available?: boolean | null;
   languages?: string[] | null;
@@ -235,6 +282,7 @@ export function mapEventRow(row: EventDbRow): AdminEventRecord {
     organizer: row.organizer,
     contactPhone: row.contact_phone,
     registrationLink: row.registration_link || undefined,
+    sourceUrl: row.source_url || undefined,
     freeRefreshments: Boolean(row.free_refreshments),
     childcareAvailable: Boolean(row.childcare_available),
     languages: row.languages && row.languages.length > 0 ? row.languages : ['English'],
@@ -263,6 +311,7 @@ function toEventDbPayload(item: AdminEventRecord, adminUserId?: string): Record<
     organizer: item.organizer,
     contact_phone: item.contactPhone,
     registration_link: item.registrationLink || null,
+    source_url: item.sourceUrl || null,
     free_refreshments: item.freeRefreshments,
     childcare_available: item.childcareAvailable,
     languages: item.languages.length > 0 ? item.languages : ['English'],
@@ -319,71 +368,103 @@ export interface PublishedEventsResult {
   hasError: boolean;
 }
 
-// Fetch published, non-archived resources for the public CivicBridge website
+// Fetch published, non-archived resources for the public CivicBridge website (paginated beyond 1000 rows)
 export async function fetchPublishedResources(): Promise<PublishedResourcesResult> {
-  const { data, error } = await supabase
-    .from('community_resources')
-    .select('*')
-    .eq('published', true)
-    .eq('archived', false)
-    .order('name', { ascending: true });
+  try {
+    const { rows, tableMissing } = await fetchAllPages<ResourceDbRow>((from, to) =>
+      supabase
+        .from('community_resources')
+        .select('*')
+        .eq('published', true)
+        .eq('archived', false)
+        .order('name', { ascending: true })
+        .range(from, to)
+    );
 
-  if (error) {
-    const missing = isMissingTableError(error);
-    if (!missing) {
-      console.error('Error loading published resources:', error);
+    if (tableMissing) {
+      return {
+        resources: [],
+        tableMissing: true,
+        hasError: true
+      };
     }
+
+    return {
+      resources: rows.map(mapResourceRow),
+      tableMissing: false,
+      hasError: false
+    };
+  } catch (error) {
+    console.error('Error loading published resources:', error);
     return {
       resources: [],
-      tableMissing: missing,
+      tableMissing: false,
       hasError: true
     };
   }
-
-  return {
-    resources: ((data ?? []) as ResourceDbRow[]).map(mapResourceRow),
-    tableMissing: false,
-    hasError: false
-  };
 }
 
-// Fetch published community events for the public CivicBridge website
+// Fetch published community events for the public CivicBridge website (paginated beyond 1000 rows)
 export async function fetchPublishedEvents(): Promise<PublishedEventsResult> {
-  const { data, error } = await supabase
-    .from('community_events')
-    .select('*')
-    .eq('published', true)
-    .order('created_at', { ascending: false });
+  try {
+    const { rows, tableMissing } = await fetchAllPages<EventDbRow>((from, to) =>
+      supabase
+        .from('community_events')
+        .select('*')
+        .eq('published', true)
+        .order('created_at', { ascending: false })
+        .range(from, to)
+    );
 
-  if (error) {
-    const missing = isMissingTableError(error);
-    if (!missing) {
-      console.error('Error loading published events:', error);
+    if (tableMissing) {
+      return {
+        events: [],
+        tableMissing: true,
+        hasError: true
+      };
     }
+
+    return {
+      events: rows.map(mapEventRow),
+      tableMissing: false,
+      hasError: false
+    };
+  } catch (error) {
+    console.error('Error loading published events:', error);
     return {
       events: [],
-      tableMissing: missing,
+      tableMissing: false,
       hasError: true
     };
   }
-
-  return {
-    events: ((data ?? []) as EventDbRow[]).map(mapEventRow),
-    tableMissing: false,
-    hasError: false
-  };
 }
 
-// Probe which admin schema tables have already been provisioned in Supabase
+// Probe which admin schema tables have already been provisioned in Supabase without masking auth/network errors
 export async function checkAdminSchemaStatus(): Promise<AdminSchemaStatus> {
-  const [resCheck, evtCheck, noteCheck, logCheck, uxCheck, fbTrackCheck] = await Promise.all([
-    supabase.from('community_resources').select('id').limit(1),
-    supabase.from('community_events').select('id').limit(1),
-    supabase.from('admin_notes').select('id').limit(1),
-    supabase.from('admin_activity_logs').select('id').limit(1),
-    supabase.from('analytics_events').select('id').limit(1),
-    supabase.from('deleted_baseline_feedbacks').select('feedback_id').limit(1)
-  ]);
+  const [resCheck, evtCheck, noteCheck, logCheck, uxCheck, fbTrackCheck, resTrackCheck, evtTrackCheck] =
+    await Promise.all([
+      supabase.from('community_resources').select('id').limit(1),
+      supabase.from('community_events').select('id').limit(1),
+      supabase.from('admin_notes').select('id').limit(1),
+      supabase.from('admin_activity_logs').select('id').limit(1),
+      supabase.from('analytics_events').select('id').limit(1),
+      supabase.from('deleted_baseline_feedbacks').select('feedback_id').limit(1),
+      supabase.from('deleted_baseline_resources').select('resource_id').limit(1),
+      supabase.from('deleted_baseline_events').select('event_id').limit(1)
+    ]);
+
+  const probeErrors = [
+    resCheck.error,
+    evtCheck.error,
+    noteCheck.error,
+    logCheck.error,
+    uxCheck.error,
+    fbTrackCheck.error,
+    resTrackCheck.error,
+    evtTrackCheck.error
+  ].filter((err) => Boolean(err) && !isMissingTableError(err));
+
+  const firstRealError = probeErrors[0] as { message?: string } | undefined;
 
   return {
     resourcesTableReady: !isMissingTableError(resCheck.error),
@@ -391,7 +472,10 @@ export async function checkAdminSchemaStatus(): Promise<AdminSchemaStatus> {
     notesTableReady: !isMissingTableError(noteCheck.error),
     activityTableReady: !isMissingTableError(logCheck.error),
     analyticsTableReady: !isMissingTableError(uxCheck.error),
-    feedbackTrackingTableReady: !isMissingTableError(fbTrackCheck.error)
+    feedbackTrackingTableReady: !isMissingTableError(fbTrackCheck.error),
+    resourcesTrackingTableReady: !isMissingTableError(resTrackCheck.error),
+    eventsTrackingTableReady: !isMissingTableError(evtTrackCheck.error),
+    schemaError: firstRealError?.message ?? null
   };
 }
 
@@ -431,43 +515,46 @@ export async function recordActivityLog(params: {
   return mapActivityRow(data as ActivityDbRow);
 }
 
-// Fetch recent admin audit log rows ordered newest first
-export async function fetchActivityLogs(limitCount = 150): Promise<{ logs: AdminActivityLog[]; tableMissing: boolean }> {
-  const { data, error } = await supabase
-    .from('admin_activity_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(limitCount);
+// Fetch admin audit log rows ordered newest first (paginated up to limitCount)
+export async function fetchActivityLogs(
+  limitCount = 1000
+): Promise<{ logs: AdminActivityLog[]; tableMissing: boolean }> {
+  const { rows, tableMissing } = await fetchAllPages<ActivityDbRow>(
+    (from, to) =>
+      supabase
+        .from('admin_activity_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .range(from, to),
+    limitCount
+  );
 
-  if (error) {
-    if (isMissingTableError(error)) {
-      return { logs: [], tableMissing: true };
-    }
-    throw error;
+  if (tableMissing) {
+    return { logs: [], tableMissing: true };
   }
 
   return {
-    logs: ((data ?? []) as ActivityDbRow[]).map(mapActivityRow),
+    logs: rows.map(mapActivityRow),
     tableMissing: false
   };
 }
 
-// Fetch all resources (published, draft, and archived) for the Admin Resource Manager
+// Fetch all resources (published, draft, and archived) for the Admin Resource Manager with full pagination
 export async function fetchAdminResources(): Promise<{ resources: AdminResourceRecord[]; tableMissing: boolean }> {
-  const { data, error } = await supabase
-    .from('community_resources')
-    .select('*')
-    .order('updated_at', { ascending: false });
+  const { rows, tableMissing } = await fetchAllPages<ResourceDbRow>((from, to) =>
+    supabase
+      .from('community_resources')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .range(from, to)
+  );
 
-  if (error) {
-    if (isMissingTableError(error)) {
-      return { resources: [], tableMissing: true };
-    }
-    throw error;
+  if (tableMissing) {
+    return { resources: [], tableMissing: true };
   }
 
   return {
-    resources: ((data ?? []) as ResourceDbRow[]).map(mapResourceRow),
+    resources: rows.map(mapResourceRow),
     tableMissing: false
   };
 }
@@ -488,19 +575,130 @@ export async function upsertAdminResource(
   return mapResourceRow(data as ResourceDbRow);
 }
 
-// Permanently delete a community resource record from Supabase
-export async function deleteAdminResource(id: string): Promise<void> {
-  const { error } = await supabase
-    .from('community_resources')
-    .delete()
-    .eq('id', id);
+// Fetch deleted baseline resource tombstones tracked in Supabase (falling back to local mirror only when table missing)
+export async function fetchDeletedBaselineResourceIds(): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from('deleted_baseline_resources')
+    .select('resource_id');
 
-  if (error) throw error;
+  if (error) {
+    if (isMissingTableError(error)) {
+      return readDeletedResourceMirror();
+    }
+    throw error;
+  }
+
+  const cloudIds = ((data ?? []) as Array<{ resource_id: string }>)
+    .map((row) => row.resource_id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  return mergeDeletedResourceMirror(cloudIds);
 }
 
-// Migrate all baseline mockData resources into Supabase in safe batches
-export async function importBaselineResources(adminUserId?: string): Promise<number> {
-  const payloads = COMMUNITY_RESOURCES.map((item) =>
+// Record deleted baseline resource IDs so future baseline imports never resurrect intentionally deleted entries
+export async function recordDeletedBaselineResourceIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+  if (uniqueIds.length === 0) return;
+
+  const payload = uniqueIds.map((resourceId) => ({ resource_id: resourceId }));
+  const { error } = await supabase
+    .from('deleted_baseline_resources')
+    .upsert(payload, { onConflict: 'resource_id', ignoreDuplicates: true });
+
+  if (error && !isMissingTableError(error)) {
+    throw error;
+  }
+
+  mergeDeletedResourceMirror(uniqueIds);
+}
+
+// Remove restored baseline resource IDs from the deletion tombstone log
+async function removeDeletedBaselineResourceIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => id.trim().length > 0)));
+  if (uniqueIds.length === 0) return;
+
+  const { error } = await supabase
+    .from('deleted_baseline_resources')
+    .delete()
+    .in('resource_id', uniqueIds);
+
+  if (error && !isMissingTableError(error)) {
+    throw error;
+  }
+
+  removeDeletedResourceMirror(uniqueIds);
+}
+
+// Permanently delete a community resource record from Supabase and track baseline deletion tombstone
+export async function deleteAdminResource(id: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('community_resources')
+    .delete()
+    .eq('id', id)
+    .select('id');
+
+  if (error) throw error;
+
+  if (!data || data.length === 0) {
+    const { data: stillExists, error: checkError } = await supabase
+      .from('community_resources')
+      .select('id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (checkError) throw checkError;
+    if (stillExists) {
+      throw new Error(
+        'Resource deletion did not complete in Supabase. Verify administrator DELETE permissions on community_resources.'
+      );
+    }
+  }
+
+  if (BASELINE_RESOURCE_IDS.has(id)) {
+    await recordDeletedBaselineResourceIds([id]);
+  }
+}
+
+// Compute a dry-run preview showing which baseline resources are new, existing/skipped, or previously deleted
+export async function previewBaselineResourcesImport(): Promise<BaselineResourceImportPreview> {
+  const [{ rows: existingRows }, deletedIds] = await Promise.all([
+    fetchAllPages<{ id: string }>((from, to) =>
+      supabase.from('community_resources').select('id').range(from, to)
+    ),
+    fetchDeletedBaselineResourceIds()
+  ]);
+
+  const existingIds = new Set(existingRows.map((row) => row.id));
+  const plan = computeBaselineImportPlan(COMMUNITY_RESOURCES, existingIds, deletedIds);
+
+  return {
+    totalBaseline: plan.totalBaseline,
+    newItems: plan.newItems,
+    existingSkippedIds: plan.existingSkippedIds,
+    deletedSkippedIds: plan.deletedSkippedIds,
+    deletedSkippedItems: plan.deletedSkippedItems
+  };
+}
+
+// Import ONLY missing (non-existing, non-deleted, or explicitly restored) baseline resources without overwriting edits/drafts/archives
+export async function importBaselineResources(
+  adminUserId?: string,
+  options?: { restoreDeletedIds?: string[] }
+): Promise<BaselineSyncResult> {
+  const [{ rows: existingRows }, deletedIds] = await Promise.all([
+    fetchAllPages<{ id: string }>((from, to) =>
+      supabase.from('community_resources').select('id').range(from, to)
+    ),
+    fetchDeletedBaselineResourceIds()
+  ]);
+
+  const existingIds = new Set(existingRows.map((row) => row.id));
+  const restoreSet = new Set(options?.restoreDeletedIds ?? []);
+  const plan = computeBaselineImportPlan(COMMUNITY_RESOURCES, existingIds, deletedIds, restoreSet);
+
+  const payloads = plan.itemsToInsert.map((item) =>
     toResourceDbPayload(
       {
         ...item,
@@ -511,35 +709,44 @@ export async function importBaselineResources(adminUserId?: string): Promise<num
     )
   );
 
-  // Batch upserts in chunks of 50 to avoid request payload limits
+  // Batch insert in chunks of 50 with ignoreDuplicates so existing rows are strictly never overwritten
   const chunkSize = 50;
   for (let i = 0; i < payloads.length; i += chunkSize) {
     const chunk = payloads.slice(i, i + chunkSize);
     const { error } = await supabase
       .from('community_resources')
-      .upsert(chunk, { onConflict: 'id' });
+      .upsert(chunk, { onConflict: 'id', ignoreDuplicates: true });
     if (error) throw error;
   }
 
-  return payloads.length;
-}
-
-// Fetch all events (published and unpublished) for the Admin Event Manager
-export async function fetchAdminEvents(): Promise<{ events: AdminEventRecord[]; tableMissing: boolean }> {
-  const { data, error } = await supabase
-    .from('community_events')
-    .select('*')
-    .order('updated_at', { ascending: false });
-
-  if (error) {
-    if (isMissingTableError(error)) {
-      return { events: [], tableMissing: true };
-    }
-    throw error;
+  if (plan.restoredItems.length > 0) {
+    await removeDeletedBaselineResourceIds(plan.restoredItems.map((item) => item.id));
   }
 
   return {
-    events: ((data ?? []) as EventDbRow[]).map(mapEventRow),
+    importedCount: plan.newItems.length,
+    restoredCount: plan.restoredItems.length,
+    existingSkippedCount: plan.existingSkippedIds.length,
+    deletedSkippedCount: plan.deletedSkippedIds.length
+  };
+}
+
+// Fetch all events (published and unpublished) for the Admin Event Manager with full pagination
+export async function fetchAdminEvents(): Promise<{ events: AdminEventRecord[]; tableMissing: boolean }> {
+  const { rows, tableMissing } = await fetchAllPages<EventDbRow>((from, to) =>
+    supabase
+      .from('community_events')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .range(from, to)
+  );
+
+  if (tableMissing) {
+    return { events: [], tableMissing: true };
+  }
+
+  return {
+    events: rows.map(mapEventRow),
     tableMissing: false
   };
 }
@@ -560,19 +767,130 @@ export async function upsertAdminEvent(
   return mapEventRow(data as EventDbRow);
 }
 
-// Permanently delete a community event from Supabase
-export async function deleteAdminEvent(id: string): Promise<void> {
-  const { error } = await supabase
-    .from('community_events')
-    .delete()
-    .eq('id', id);
+// Fetch deleted baseline event tombstones tracked in Supabase
+export async function fetchDeletedBaselineEventIds(): Promise<Set<string>> {
+  const { data, error } = await supabase
+    .from('deleted_baseline_events')
+    .select('event_id');
 
-  if (error) throw error;
+  if (error) {
+    if (isMissingTableError(error)) {
+      return readDeletedEventMirror();
+    }
+    throw error;
+  }
+
+  const cloudIds = ((data ?? []) as Array<{ event_id: string }>)
+    .map((row) => row.event_id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  return mergeDeletedEventMirror(cloudIds);
 }
 
-// Migrate all baseline mockData events into Supabase
-export async function importBaselineEvents(adminUserId?: string): Promise<number> {
-  const payloads = COMMUNITY_EVENTS.map((evt) =>
+// Record deleted baseline event IDs so future baseline imports never resurrect intentionally deleted events
+export async function recordDeletedBaselineEventIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(ids.map((id) => id.trim()).filter((id) => id.length > 0))
+  );
+  if (uniqueIds.length === 0) return;
+
+  const payload = uniqueIds.map((eventId) => ({ event_id: eventId }));
+  const { error } = await supabase
+    .from('deleted_baseline_events')
+    .upsert(payload, { onConflict: 'event_id', ignoreDuplicates: true });
+
+  if (error && !isMissingTableError(error)) {
+    throw error;
+  }
+
+  mergeDeletedEventMirror(uniqueIds);
+}
+
+// Remove restored baseline event IDs from the deletion tombstone log
+async function removeDeletedBaselineEventIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => id.trim().length > 0)));
+  if (uniqueIds.length === 0) return;
+
+  const { error } = await supabase
+    .from('deleted_baseline_events')
+    .delete()
+    .in('event_id', uniqueIds);
+
+  if (error && !isMissingTableError(error)) {
+    throw error;
+  }
+
+  removeDeletedEventMirror(uniqueIds);
+}
+
+// Permanently delete a community event from Supabase and track baseline deletion tombstone
+export async function deleteAdminEvent(id: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('community_events')
+    .delete()
+    .eq('id', id)
+    .select('id');
+
+  if (error) throw error;
+
+  if (!data || data.length === 0) {
+    const { data: stillExists, error: checkError } = await supabase
+      .from('community_events')
+      .select('id')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (checkError) throw checkError;
+    if (stillExists) {
+      throw new Error(
+        'Event deletion did not complete in Supabase. Verify administrator DELETE permissions on community_events.'
+      );
+    }
+  }
+
+  if (BASELINE_EVENT_IDS.has(id)) {
+    await recordDeletedBaselineEventIds([id]);
+  }
+}
+
+// Compute a dry-run preview showing which baseline events are new, existing/skipped, or previously deleted
+export async function previewBaselineEventsImport(): Promise<BaselineEventImportPreview> {
+  const [{ rows: existingRows }, deletedIds] = await Promise.all([
+    fetchAllPages<{ id: string }>((from, to) =>
+      supabase.from('community_events').select('id').range(from, to)
+    ),
+    fetchDeletedBaselineEventIds()
+  ]);
+
+  const existingIds = new Set(existingRows.map((row) => row.id));
+  const plan = computeBaselineImportPlan(COMMUNITY_EVENTS, existingIds, deletedIds);
+
+  return {
+    totalBaseline: plan.totalBaseline,
+    newItems: plan.newItems,
+    existingSkippedIds: plan.existingSkippedIds,
+    deletedSkippedIds: plan.deletedSkippedIds,
+    deletedSkippedItems: plan.deletedSkippedItems
+  };
+}
+
+// Import ONLY missing (non-existing, non-deleted, or explicitly restored) baseline events without overwriting admin changes
+export async function importBaselineEvents(
+  adminUserId?: string,
+  options?: { restoreDeletedIds?: string[] }
+): Promise<BaselineSyncResult> {
+  const [{ rows: existingRows }, deletedIds] = await Promise.all([
+    fetchAllPages<{ id: string }>((from, to) =>
+      supabase.from('community_events').select('id').range(from, to)
+    ),
+    fetchDeletedBaselineEventIds()
+  ]);
+
+  const existingIds = new Set(existingRows.map((row) => row.id));
+  const restoreSet = new Set(options?.restoreDeletedIds ?? []);
+  const plan = computeBaselineImportPlan(COMMUNITY_EVENTS, existingIds, deletedIds, restoreSet);
+
+  const payloads = plan.itemsToInsert.map((evt) =>
     toEventDbPayload(
       {
         ...evt,
@@ -582,27 +900,38 @@ export async function importBaselineEvents(adminUserId?: string): Promise<number
     )
   );
 
-  const { error } = await supabase
-    .from('community_events')
-    .upsert(payloads, { onConflict: 'id' });
+  const chunkSize = 50;
+  for (let i = 0; i < payloads.length; i += chunkSize) {
+    const chunk = payloads.slice(i, i + chunkSize);
+    const { error } = await supabase
+      .from('community_events')
+      .upsert(chunk, { onConflict: 'id', ignoreDuplicates: true });
+    if (error) throw error;
+  }
 
-  if (error) throw error;
-  return payloads.length;
+  if (plan.restoredItems.length > 0) {
+    await removeDeletedBaselineEventIds(plan.restoredItems.map((item) => item.id));
+  }
+
+  return {
+    importedCount: plan.newItems.length,
+    restoredCount: plan.restoredItems.length,
+    existingSkippedCount: plan.existingSkippedIds.length,
+    deletedSkippedCount: plan.deletedSkippedIds.length
+  };
 }
 
 // Fetch all deleted baseline feedback IDs tracked in Supabase (plus local mirror if table is not yet migrated)
 export async function fetchDeletedBaselineFeedbackIds(): Promise<Set<string>> {
-  const deletedIds = readDeletedFeedbackMirror();
-
   const { data, error } = await supabase
     .from('deleted_baseline_feedbacks')
     .select('feedback_id');
 
   if (error) {
-    if (!isMissingTableError(error)) {
-      console.error('Unable to read deleted baseline feedback history:', error);
+    if (isMissingTableError(error)) {
+      return readDeletedFeedbackMirror();
     }
-    return deletedIds;
+    throw error;
   }
 
   const cloudIds = ((data ?? []) as Array<{ feedback_id: string }>)
@@ -619,16 +948,16 @@ export async function recordDeletedBaselineFeedbackIds(ids: string[]): Promise<v
   );
   if (uniqueIds.length === 0) return;
 
-  writeDeletedFeedbackMirror(uniqueIds);
-
   const payload = uniqueIds.map((feedbackId) => ({ feedback_id: feedbackId }));
   const { error } = await supabase
     .from('deleted_baseline_feedbacks')
     .upsert(payload, { onConflict: 'feedback_id', ignoreDuplicates: true });
 
   if (error && !isMissingTableError(error)) {
-    console.error('Unable to persist deleted baseline feedback tracking:', error);
+    throw error;
   }
+
+  writeDeletedFeedbackMirror(uniqueIds);
 }
 
 export interface BaselineFeedbackImportResult {
@@ -679,23 +1008,23 @@ export async function importBaselineFeedback(): Promise<BaselineFeedbackImportRe
   };
 }
 
-// Fetch private internal administrator notes ordered pinned-first then newest updated
+// Fetch private internal administrator notes ordered pinned-first then newest updated (paginated)
 export async function fetchAdminNotes(): Promise<{ notes: AdminNote[]; tableMissing: boolean }> {
-  const { data, error } = await supabase
-    .from('admin_notes')
-    .select('*')
-    .order('is_pinned', { ascending: false })
-    .order('updated_at', { ascending: false });
+  const { rows, tableMissing } = await fetchAllPages<NoteDbRow>((from, to) =>
+    supabase
+      .from('admin_notes')
+      .select('*')
+      .order('is_pinned', { ascending: false })
+      .order('updated_at', { ascending: false })
+      .range(from, to)
+  );
 
-  if (error) {
-    if (isMissingTableError(error)) {
-      return { notes: [], tableMissing: true };
-    }
-    throw error;
+  if (tableMissing) {
+    return { notes: [], tableMissing: true };
   }
 
   return {
-    notes: ((data ?? []) as NoteDbRow[]).map(mapNoteRow),
+    notes: rows.map(mapNoteRow),
     tableMissing: false
   };
 }
@@ -747,16 +1076,17 @@ export async function deleteAdminNote(id: string): Promise<void> {
   if (error) throw error;
 }
 
-// Fetch all community feedback rows from Supabase for moderation
+// Fetch all community feedback rows from Supabase for moderation (paginated)
 export async function fetchAdminFeedback(): Promise<AdminFeedbackRecord[]> {
-  const { data, error } = await supabase
-    .from('community_feedbacks')
-    .select('*')
-    .order('created_at', { ascending: false });
+  const { rows } = await fetchAllPages<FeedbackDbRow>((from, to) =>
+    supabase
+      .from('community_feedbacks')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .range(from, to)
+  );
 
-  if (error) throw error;
-
-  return ((data ?? []) as FeedbackDbRow[]).map((item) => ({
+  return rows.map((item) => ({
     id: item.id,
     userName: item.user_name,
     resourceName: item.resource_name || undefined,
@@ -812,27 +1142,42 @@ export async function deleteFeedbackSubmission(id: string): Promise<void> {
   await recordDeletedBaselineFeedbackIds([id]);
 }
 
-// Permanently delete all community feedback submissions from Supabase and record baseline tombstones
+// Permanently delete all community feedback submissions in safe paginated batches and record baseline tombstones
 export async function deleteAllFeedbackSubmissions(): Promise<number> {
-  const { data, error } = await supabase
-    .from('community_feedbacks')
-    .delete()
-    .not('id', 'is', null)
-    .select('id');
+  const { rows: idRows } = await fetchAllPages<{ id: string }>((from, to) =>
+    supabase.from('community_feedbacks').select('id').range(from, to)
+  );
 
-  if (error) throw error;
+  const allIds = idRows.map((row) => row.id).filter(Boolean);
+  const deletedRowIds: string[] = [];
+
+  const chunkSize = 200;
+  for (let i = 0; i < allIds.length; i += chunkSize) {
+    const chunk = allIds.slice(i, i + chunkSize);
+    const { data, error } = await supabase
+      .from('community_feedbacks')
+      .delete()
+      .in('id', chunk)
+      .select('id');
+
+    if (error) throw error;
+    for (const row of (data ?? []) as Array<{ id: string }>) {
+      deletedRowIds.push(row.id);
+    }
+  }
 
   const { count: remainingCount, error: remainingError } = await supabase
     .from('community_feedbacks')
     .select('id', { count: 'exact', head: true });
 
-  if (!remainingError && (remainingCount ?? 0) > 0) {
+  if (remainingError) throw remainingError;
+
+  if ((remainingCount ?? 0) > 0) {
     throw new Error(
       'Some feedback records could not be deleted from Supabase. Verify administrator DELETE permissions on community_feedbacks.'
     );
   }
 
-  const deletedRowIds = ((data ?? []) as Array<{ id: string }>).map((row) => row.id);
   const baselineIds = INITIAL_COMMUNITY_FEEDBACKS.map((item) => item.id);
   await recordDeletedBaselineFeedbackIds([...deletedRowIds, ...baselineIds]);
 

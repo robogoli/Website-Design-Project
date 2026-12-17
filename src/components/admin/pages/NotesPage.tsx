@@ -6,6 +6,7 @@ import { Plus, Search, AlertTriangle, Loader2 } from 'lucide-react';
 import type { AdminNote } from '../../../types/admin';
 import { NotesList } from '../notes/NotesList';
 import { NoteEditor } from '../notes/NoteEditor';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 // Props passed into NotesPage from AdminDashboard
 interface NotesPageProps {
@@ -39,6 +40,12 @@ export const NotesPage: React.FC<NotesPageProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const deleteDialogRef = useFocusTrap<HTMLDivElement>(Boolean(deletingNote), {
+    onClose: () => {
+      if (!isDeleting) setDeletingNote(null);
+    }
+  });
 
   // Derive distinct note categories for filtering
   const categories = useMemo(() => {
@@ -204,8 +211,15 @@ export const NotesPage: React.FC<NotesPageProps> = ({
           aria-modal="true"
           aria-labelledby="delete-note-heading"
           className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeleting) setDeletingNote(null);
+          }}
         >
-          <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl">
+          <div
+            ref={deleteDialogRef}
+            className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
                 <AlertTriangle className="w-5 h-5" aria-hidden="true" />

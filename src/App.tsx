@@ -1,7 +1,7 @@
 // Import React core hooks, Suspense boundary, and lazy-loading utility
-import React, { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react';
-// Import vector icons from Lucide icon library for scroll controls, starring, and notification banners
-import { ArrowDown, ArrowUp, Bell, Star, X } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense, lazy } from 'react';
+// Import vector icons from Lucide icon library for scroll controls, starring, alerts, and notification banners
+import { AlertCircle, ArrowDown, ArrowUp, Bell, Star, X } from 'lucide-react';
 
 // Import domain interfaces for community listings and Forsyth County geographic districts
 import { ResourceItem, DistrictType } from './types';
@@ -39,6 +39,8 @@ import { CallPromptModal } from './components/CallPromptModal';
 import { WelcomeModal } from './components/WelcomeModal';
 // Import interactive community chatbot guide
 import { CivicChatbot } from './components/CivicChatbot';
+// Import shared accessible pagination controls
+import { PaginationControls } from './components/PaginationControls';
 // Import skeleton placeholder shown while lazy components are downloading
 import { LoadingSkeleton } from './components/LoadingSkeleton';
 
@@ -63,6 +65,20 @@ function isAdminLocation(): boolean {
   );
 }
 
+// Resolve initial public tab from query string (?tab=events|feedback) or legacy hash without mutating base path
+function parsePublicTabFromLocation(): TabKey {
+  if (typeof window === 'undefined') return 'resources';
+  const params = new URLSearchParams(window.location.search);
+  const tab = (params.get('tab') || '').toLowerCase();
+  if (tab === 'events' || tab === 'feedback' || tab === 'resources') {
+    return tab;
+  }
+  const hash = window.location.hash.toLowerCase();
+  if (hash === '#/events') return 'events';
+  if (hash === '#/feedback') return 'feedback';
+  return 'resources';
+}
+
 // Protected Admin gate verifying Supabase Auth and public.admin_users before displaying AdminDashboard
 function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
   const [authState, setAuthState] = useState<{
@@ -83,9 +99,17 @@ function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
   useEffect(() => {
     let active = true;
 
-    import('./utils/isAdmin').then(({ checkAdminAccess }) => {
-      if (!active) return;
-      checkAdminAccess().then((result) => {
+    const verifyCurrentAdmin = async (signOutIfRevoked = false) => {
+      try {
+        const { checkAdminAccess, signOutAdmin } = await import('./utils/isAdmin');
+        if (!active) return;
+        const result = await checkAdminAccess();
+        if (!active) return;
+
+        if (!result.isAdmin && signOutIfRevoked && result.user) {
+          await signOutAdmin().catch(() => {});
+        }
+
         if (!active) return;
         setAuthState({
           checking: false,
@@ -96,25 +120,61 @@ function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
           role: result.adminRecord?.role ?? 'admin',
           error: result.error
         });
-      });
-    });
+      } catch (err) {
+        if (!active) return;
+        setAuthState({
+          checking: false,
+          isAdmin: false,
+          userId: '',
+          email: '',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to verify administrator session.'
+        });
+      }
+    };
+
+    void verifyCurrentAdmin(false);
 
     const {
       data: { subscription }
     } = supabase.auth.onAuthStateChange((event) => {
       if (!active) return;
       if (event === 'SIGNED_OUT') {
-        setAuthState({
+        setAuthState((prev) => ({
           checking: false,
           isAdmin: false,
           userId: '',
-          email: ''
-        });
+          email: '',
+          error: prev.error
+        }));
+      } else if (
+        event === 'SIGNED_IN' ||
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED'
+      ) {
+        void verifyCurrentAdmin(true);
       }
     });
 
+    const handleFocus = () => {
+      if (active) {
+        void verifyCurrentAdmin(true);
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+
+    const intervalId = window.setInterval(() => {
+      if (active) {
+        void verifyCurrentAdmin(true);
+      }
+    }, 60_000);
+
     return () => {
       active = false;
+      window.removeEventListener('focus', handleFocus);
+      window.clearInterval(intervalId);
       subscription.unsubscribe();
     };
   }, []);
@@ -178,8 +238,35 @@ function AdminPortal({ onReturnPublic }: { onReturnPublic: () => void }) {
 
 // Public directory application component orchestrating directory views, navigation tabs, and modal states
 function PublicApp() {
-  // Navigation tab state tracking the active screen: 'resources', 'events', or 'feedback'
-  const [currentTab, setCurrentTab] = useState<TabKey>('resources');
+  // Navigation tab state tracking the active screen synced with browser history
+  const [currentTab, setCurrentTab] = useState<TabKey>(() => parsePublicTabFromLocation());
+
+  const navigateTab = useCallback((nextTab: TabKey) => {
+    setCurrentTab(nextTab);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (nextTab === 'resources') {
+      url.searchParams.delete('tab');
+    } else {
+      url.searchParams.set('tab', nextTab);
+    }
+    if (/^#\/(resources|events|feedback)$/i.test(url.hash)) {
+      url.hash = '';
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      window.history.pushState({ tab: nextTab }, '', nextUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setCurrentTab(parsePublicTabFromLocation());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // Deconstruct resource searching, immediate autocorrect, category filtering, starring, and community checkmark controls
   const {
@@ -206,8 +293,30 @@ function PublicApp() {
     starredResources,
     starredList,
     starredCount,
-    toggleStarResource
+    toggleStarResource,
+    searchVocabulary
   } = useResources();
+
+  // Filtered resource pagination state
+  const RESOURCE_PAGE_SIZE = 24;
+  const [resourcePage, setResourcePage] = useState(1);
+
+  useEffect(() => {
+    setResourcePage(1);
+  }, [
+    effectiveSearchQuery,
+    selectedCategory,
+    selectedDistrict,
+    showStarredOnly,
+    sortByRecent
+  ]);
+
+  const totalResourcePages = Math.max(1, Math.ceil(filteredResources.length / RESOURCE_PAGE_SIZE));
+  const safeResourcePage = Math.min(Math.max(1, resourcePage), totalResourcePages);
+  const paginatedResources = useMemo(() => {
+    const start = (safeResourcePage - 1) * RESOURCE_PAGE_SIZE;
+    return filteredResources.slice(start, start + RESOURCE_PAGE_SIZE);
+  }, [filteredResources, safeResourcePage]);
 
   // Deconstruct real-time community notes, like counters, and toast notifications from custom hook
   const {
@@ -222,6 +331,8 @@ function PublicApp() {
     setFilterType,
     addFeedback,
     toggleLike,
+    likeError: feedbackLikeError,
+    clearLikeError: clearFeedbackLikeError,
     likedFeedbacks
   } = useFeedback();
 
@@ -231,6 +342,8 @@ function PublicApp() {
     likesCount,
     hasLiked,
     isUpdatingLike,
+    likeError: siteLikeError,
+    clearLikeError: clearSiteLikeError,
     toggleSiteLike
   } = useSiteStats();
 
@@ -251,7 +364,7 @@ function PublicApp() {
   const lastTrackedSearchSigRef = useRef('');
 
   useEffect(() => {
-    uxAnalytics.initBrowserSession('/resources');
+    uxAnalytics.initBrowserSession(`/${parsePublicTabFromLocation()}`);
     return () => {
       hasMountedTabRef.current = false;
       uxAnalytics.destroy();
@@ -312,7 +425,7 @@ function PublicApp() {
     trigger: 'enter' | 'suggestion' | 'quick_chip' | 'blur',
     submittedQuery: string
   ) => {
-    const auto = autocorrectQuery(submittedQuery);
+    const auto = autocorrectQuery(submittedQuery, searchVocabulary);
     const resolved =
       auto.wasCorrected && !isAutocorrectBypassed ? auto.correctedQuery : submittedQuery;
     const trimmed = resolved.trim();
@@ -519,28 +632,6 @@ function PublicApp() {
     }
   };
 
-  // Global keyboard listener allowing users to close any open modal by pressing the Escape key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (callPrompt.isOpen) {
-          // Close calling prompt dialog
-          setCallPrompt(prev => ({ ...prev, isOpen: false }));
-        } else if (showWelcomeModal) {
-          // Close welcome name dialog
-          setShowWelcomeModal(false);
-        } else if (activeResource) {
-          // Close resource detail sheet
-          setActiveResourceId(null);
-        }
-      }
-    };
-    // Attach keydown listener to window
-    window.addEventListener('keydown', handleKeyDown);
-    // Remove listener on unmount
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [callPrompt.isOpen, showWelcomeModal, activeResource]);
-
   // Complete list of geographic districts across Forsyth County
   const districts: Array<DistrictType | 'all'> = [
     'all',
@@ -572,7 +663,7 @@ function PublicApp() {
             targetType: 'nav_tab',
             pagePath: `/${currentTab}`
           });
-          setCurrentTab(nextTab);
+          navigateTab(nextTab);
         }}
         userName={userName}
         onOpenNameModal={() => {
@@ -608,6 +699,30 @@ function PublicApp() {
 
       {/* Main semantic content area holding directory views */}
       <main id="main-content" className="flex-1 py-6 sm:py-8">
+        {(siteLikeError || feedbackLikeError) && (
+          <div className="civic-container mb-4">
+            <div
+              role="alert"
+              className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" aria-hidden="true" />
+                <span>{siteLikeError || feedbackLikeError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearSiteLikeError();
+                  clearFeedbackLikeError();
+                }}
+                aria-label="Dismiss error message"
+                className="p-1 text-red-700 hover:text-red-950 rounded-md cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* TAB 1: FIND RESOURCES */}
         {currentTab === 'resources' && (
           <div className="civic-container space-y-6">
@@ -945,37 +1060,53 @@ function PublicApp() {
                 </div>
 
                 {filteredResources.length > 0 ? (
-                  // Grid of verified resource cards
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredResources.map((res, idx) => (
-                      <ResourceCard
-                        key={res.id}
-                        resource={res}
-                        onSelect={(selected) =>
-                          handleSelectResource(selected, { position: idx + 1 })
-                        }
-                        onCall={(phone, name) => {
-                          uxAnalytics.trackClick({
-                            label: `Call: ${name}`,
-                            targetType: 'resource_call',
-                            pagePath: '/resources',
-                            resourceId: res.id
-                          });
-                          handleInitiateCall(phone, name);
-                        }}
-                        isStarred={!!starredResources[res.id]}
-                        onToggleStar={(id) => {
-                          uxAnalytics.trackClick({
-                            label: `Star resource: ${res.name}`,
-                            targetType: 'resource_star',
-                            pagePath: '/resources',
-                            resourceId: id
-                          });
-                          toggleStarResource(id);
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <>
+                    {/* Grid of verified resource cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {paginatedResources.map((res, idx) => (
+                        <ResourceCard
+                          key={res.id}
+                          resource={res}
+                          onSelect={(selected) =>
+                            handleSelectResource(selected, {
+                              position: (safeResourcePage - 1) * RESOURCE_PAGE_SIZE + idx + 1
+                            })
+                          }
+                          onCall={(phone, name) => {
+                            uxAnalytics.trackClick({
+                              label: `Call: ${name}`,
+                              targetType: 'resource_call',
+                              pagePath: '/resources',
+                              resourceId: res.id
+                            });
+                            handleInitiateCall(phone, name);
+                          }}
+                          isStarred={!!starredResources[res.id]}
+                          onToggleStar={(id) => {
+                            uxAnalytics.trackClick({
+                              label: `Star resource: ${res.name}`,
+                              targetType: 'resource_star',
+                              pagePath: '/resources',
+                              resourceId: id
+                            });
+                            toggleStarResource(id);
+                          }}
+                        />
+                      ))}
+                    </div>
+
+                    <PaginationControls
+                      currentPage={safeResourcePage}
+                      totalItems={filteredResources.length}
+                      pageSize={RESOURCE_PAGE_SIZE}
+                      onPageChange={(nextPage) => {
+                        setResourcePage(nextPage);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      itemLabel="resources"
+                      ariaLabel="Directory results pagination"
+                    />
+                  </>
                 ) : (
                   // Empty state offering clickable category corrections when a search yields no direct hits
                   <div className="bg-white border border-stone-200 rounded-2xl p-8 text-center space-y-4">
@@ -994,7 +1125,7 @@ function PublicApp() {
 
                     {!showStarredOnly && effectiveSearchQuery.trim() !== '' && (
                       <div className="flex items-center justify-center gap-2 flex-wrap">
-                        {suggestSearchCorrections(effectiveSearchQuery).map((cat) => (
+                        {suggestSearchCorrections(effectiveSearchQuery, allResources).map((cat) => (
                           <button
                             key={cat.id}
                             type="button"
@@ -1057,7 +1188,7 @@ function PublicApp() {
                   targetType: 'community_cta',
                   pagePath: '/resources'
                 });
-                setCurrentTab('feedback');
+                navigateTab('feedback');
               }}
               onShareNote={() => {
                 uxAnalytics.trackClick({
@@ -1066,7 +1197,7 @@ function PublicApp() {
                   pagePath: '/resources'
                 });
                 setFeedbackPrefillResource('');
-                setCurrentTab('feedback');
+                navigateTab('feedback');
               }}
             />
           </div>
@@ -1119,7 +1250,7 @@ function PublicApp() {
           onSuggestUpdate={(name) => {
             setActiveResourceId(null);
             setFeedbackPrefillResource(name);
-            setCurrentTab('feedback');
+            navigateTab('feedback');
           }}
         />
       )}
@@ -1183,7 +1314,7 @@ function PublicApp() {
                     targetType: 'toast_action',
                     pagePath: `/${currentTab}`
                   });
-                  setCurrentTab('feedback');
+                  navigateTab('feedback');
                   dismissNotification();
                 }}
                 className="text-xs font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
@@ -1262,7 +1393,9 @@ export function App() {
 
   const handleReturnPublic = () => {
     const url = new URL(window.location.href);
-    url.pathname = url.pathname.replace(/\/admin\/?$/i, '/') || '/';
+    const baseUrl = import.meta.env.BASE_URL || '/';
+    const cleanedPath = url.pathname.replace(/\/admin\/?$/i, '/') || baseUrl;
+    url.pathname = cleanedPath.startsWith('/') ? cleanedPath : baseUrl;
     url.searchParams.delete('admin');
     if (/^#\/admin(\/|$)/i.test(url.hash)) {
       url.hash = '';

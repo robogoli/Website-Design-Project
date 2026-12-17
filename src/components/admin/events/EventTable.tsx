@@ -1,10 +1,12 @@
 // Import React for rendering the admin events table with inline publish, edit, and delete controls
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 // Import action icons
 import { Edit2, Trash2, Globe, EyeOff, ExternalLink, ShieldCheck, ShieldOff } from 'lucide-react';
 // Import AdminEventRecord type and category label lookup
 import type { AdminEventRecord } from '../../../types/admin';
 import { CATEGORY_LABELS } from '../../../data/mockData';
+// Import shared accessible pagination controls
+import { PaginationControls } from '../../PaginationControls';
 
 // Props accepted by EventTable
 interface EventTableProps {
@@ -37,6 +39,18 @@ export const EventTable: React.FC<EventTableProps> = ({
   onTogglePublish,
   onToggleVerify
 }) => {
+  const PAGE_SIZE = 20;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(events.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedEvents = events.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   if (isLoading) {
     return (
       <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
@@ -73,7 +87,7 @@ export const EventTable: React.FC<EventTableProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
-            {events.map((evt) => {
+            {paginatedEvents.map((evt) => {
               const isBusy = busyId === evt.id;
               const isPast = isPastEventDate(evt.date);
               const padY = compactTables ? 'py-2' : 'py-3';
@@ -191,6 +205,16 @@ export const EventTable: React.FC<EventTableProps> = ({
             })}
           </tbody>
         </table>
+      </div>
+      <div className="px-4 pb-3 border-t border-stone-100">
+        <PaginationControls
+          currentPage={safePage}
+          totalItems={events.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+          itemLabel="events"
+          ariaLabel="Admin events pagination"
+        />
       </div>
     </div>
   );

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx src/utils/resourceSearch.test.ts && tsx src/utils/uxAnalytics.test.ts && tsx src/utils/feedbackDeletion.test.ts"
+    "test": "tsx src/utils/resourceSearch.test.ts && tsx src/utils/uxAnalytics.test.ts && tsx src/utils/feedbackDeletion.test.ts && tsx src/utils/adminAudit.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",

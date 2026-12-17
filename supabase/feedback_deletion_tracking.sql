@@ -16,6 +16,9 @@ ALTER TABLE public.deleted_baseline_feedbacks ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.deleted_baseline_feedbacks
 FROM PUBLIC, anon, authenticated;
 
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_feedbacks
+FROM PUBLIC, anon, authenticated;
+
 GRANT SELECT, INSERT, DELETE
 ON TABLE public.deleted_baseline_feedbacks
 TO authenticated;

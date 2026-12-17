@@ -2,8 +2,9 @@
 import React from 'react';
 // Import AlertTriangle icon and spinner
 import { AlertTriangle, Loader2 } from 'lucide-react';
-// Import AdminResourceRecord type
+// Import AdminResourceRecord type and accessible focus trap hook
 import type { AdminResourceRecord } from '../../../types/admin';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 // Props passed to DeleteResourceDialog
 interface DeleteResourceDialogProps {
@@ -20,6 +21,12 @@ export const DeleteResourceDialog: React.FC<DeleteResourceDialogProps> = ({
   onConfirm,
   onCancel
 }) => {
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(resource), {
+    onClose: () => {
+      if (!isDeleting) onCancel();
+    }
+  });
+
   if (!resource) return null;
 
   return (
@@ -28,8 +35,15 @@ export const DeleteResourceDialog: React.FC<DeleteResourceDialogProps> = ({
       aria-modal="true"
       aria-labelledby="delete-resource-title"
       className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+      onClick={() => {
+        if (!isDeleting) onCancel();
+      }}
     >
-      <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl">
+      <div
+        ref={dialogRef}
+        className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-start gap-3">
           <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
             <AlertTriangle className="w-5 h-5" aria-hidden="true" />

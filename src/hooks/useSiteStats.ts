@@ -138,6 +138,12 @@ export function useSiteStats() {
   const [isLoading, setIsLoading] = useState(true);
   // Mutation guard preventing duplicate toggle_site_like RPC calls while one is in flight
   const [isTogglingLike, setIsTogglingLike] = useState(false);
+  // Surfaced error message if toggling site like fails
+  const [likeError, setLikeError] = useState<string | null>(null);
+
+  const clearLikeError = useCallback(() => {
+    setLikeError(null);
+  }, []);
 
   // Hydrate counters once per visitor and subscribe to live Supabase Realtime updates
   useEffect(() => {
@@ -236,6 +242,7 @@ export function useSiteStats() {
     if (isTogglingLike) return;
 
     setIsTogglingLike(true);
+    setLikeError(null);
     try {
       // Ensure the visitor holds the shared persistent anonymous session before calling RPC
       const { visitorId } = await getVisitorSession();
@@ -261,20 +268,23 @@ export function useSiteStats() {
         setHasLiked(nextHasLiked);
       }
     } catch (error) {
-      // Log errors cleanly without crashing the navigation header
+      // Surface actionable failure to the UI without crashing navigation header
       console.error('Error updating site like:', error);
+      setLikeError('Unable to update site support vote right now. Please try again.');
     } finally {
       // Re-enable the Like button once the request finishes
       setIsTogglingLike(false);
     }
   }, [isTogglingLike]);
 
-  // Expose live counter values, personal like status, busy state, and toggle callback
+  // Expose live counter values, personal like status, busy state, error feedback, and toggle callback
   return {
     uniqueViews: viewCount,
     likesCount: likeCount,
     hasLiked,
     isUpdatingLike: isLoading || isTogglingLike,
+    likeError,
+    clearLikeError,
     toggleSiteLike: toggleLike
   };
 }

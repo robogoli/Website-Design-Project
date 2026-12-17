@@ -27,7 +27,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
   onSave,
   onClose
 }) => {
-  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen, { onClose });
 
   // Skip rendering DOM markup when the modal is closed
   if (!isOpen) return null;
@@ -79,7 +79,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                 {tempName.length}/20 chars
               </output>
             </div>
-            {/* Auto-focused text input capped at 20 characters */}
+            {/* Focus-trapped text input capped at 20 characters */}
             <input
               type="text"
               id="welcome-name"
@@ -88,7 +88,6 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
               onChange={(e) => onTempNameChange(e.target.value)}
               placeholder="e.g. Sarah, Marcus, Neighbor..."
               className="form-control"
-              autoFocus
             />
           </fieldset>
 

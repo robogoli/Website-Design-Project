@@ -7,8 +7,12 @@ import { COMMUNITY_RESOURCES } from '../data/mockData';
 // Import shared Supabase client and published resource fetcher
 import { supabase } from '../utils/supabase';
 import { fetchPublishedResources } from '../utils/adminApi';
-// Import shared typo-tolerant, synonym-aware relevance scorer and immediate autocorrect engine
-import { scoreResourceMatch, autocorrectQuery } from '../utils/resourceSearch';
+// Import shared typo-tolerant, synonym-aware relevance scorer, immediate autocorrect engine, and dynamic vocabulary builder
+import {
+  scoreResourceMatch,
+  autocorrectQuery,
+  buildSearchVocabulary
+} from '../utils/resourceSearch';
 
 // Parse a formatted verification date label (e.g., "Verified Nov 21, 2026") into a comparable timestamp
 function parseVerificationTimestamp(verificationDate?: string): number {
@@ -110,8 +114,17 @@ export function useResources() {
     }
   });
 
+  // Build dynamic vocabulary from the live published, non-archived directory
+  const searchVocabulary = useMemo(
+    () => buildSearchVocabulary(directoryResources, []),
+    [directoryResources]
+  );
+
   // Compute immediate autocorrect result for the current search text
-  const autocorrectResult = useMemo(() => autocorrectQuery(searchQuery), [searchQuery]);
+  const autocorrectResult = useMemo(
+    () => autocorrectQuery(searchQuery, searchVocabulary),
+    [searchQuery, searchVocabulary]
+  );
 
   // Bypass autocorrection only while the input strictly matches the query the user reverted
   const isAutocorrectBypassed =
@@ -315,7 +328,9 @@ export function useResources() {
     // Total number of starred resources saved by the visitor
     starredCount: starredList.length,
     // Action to star or unstar a resource
-    toggleStarResource
+    toggleStarResource,
+    // Live active search vocabulary derived from published resources
+    searchVocabulary
   };
 }
 

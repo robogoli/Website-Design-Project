@@ -1,5 +1,5 @@
 // Import React for rendering the admin resource data table and mobile list
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 // Import action icons for edit, delete, verify, publish, and archive controls
 import {
   Edit2,
@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 // Import AdminResourceRecord type
 import type { AdminResourceRecord } from '../../../types/admin';
+// Import shared accessible pagination controls
+import { PaginationControls } from '../../PaginationControls';
 
 // Props accepted by ResourceTable
 interface ResourceTableProps {
@@ -42,6 +44,18 @@ export const ResourceTable: React.FC<ResourceTableProps> = ({
   onTogglePublish,
   onToggleArchive
 }) => {
+  const PAGE_SIZE = 20;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(resources.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedResources = resources.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   if (isLoading) {
     return (
       <div className="bg-white border border-stone-200 rounded-xl p-6 space-y-3">
@@ -79,7 +93,7 @@ export const ResourceTable: React.FC<ResourceTableProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
-            {resources.map((res) => {
+            {paginatedResources.map((res) => {
               const isBusy = busyId === res.id;
               const padY = compactTables ? 'py-2' : 'py-3';
 
@@ -204,6 +218,16 @@ export const ResourceTable: React.FC<ResourceTableProps> = ({
             })}
           </tbody>
         </table>
+      </div>
+      <div className="px-4 pb-3 border-t border-stone-100">
+        <PaginationControls
+          currentPage={safePage}
+          totalItems={resources.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+          itemLabel="resources"
+          ariaLabel="Admin resources pagination"
+        />
       </div>
     </div>
   );

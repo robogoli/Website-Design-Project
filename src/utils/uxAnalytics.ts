@@ -16,12 +16,14 @@ const FIRST_SEEN_STORAGE_KEY = 'civicbridge_visitor_first_seen';
 const LAST_SESSION_STORAGE_KEY = 'civicbridge_ux_session_meta';
 const SESSION_START_SENT_KEY = 'civicbridge_ux_session_start_sent';
 const FALLBACK_VISITOR_ID_KEY = 'civicbridge_ux_anon_id';
+const RECOVERY_QUEUE_KEY = 'civicbridge_ux_analytics_recovery';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes inactivity starts a new session
 const IDLE_THRESHOLD_MS = 60 * 1000;      // 60 seconds without interaction pauses active time
 const FLUSH_INTERVAL_MS = 5000;
 const SEARCH_SETTLE_DELAY_MS = 1500;      // Wait 1.5s pause without further typing before recording live search
 const MAX_BATCH_SIZE = 10;
+const MAX_RECOVERY_QUEUE_SIZE = 150;
 
 export type SearchCompletionTrigger =
   | 'enter'
@@ -41,8 +43,9 @@ export interface AnalyticsTransport {
 }
 
 const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
-  session_start: new Set(['isReturningVisitor', 'viewportWidth', 'viewportHeight']),
+  session_start: new Set(['clientEventId', 'isReturningVisitor', 'viewportWidth', 'viewportHeight']),
   session_heartbeat: new Set([
+    'clientEventId',
     'activeDurationSec',
     'currentPageActiveSec',
     'pageVisitId',
@@ -51,6 +54,7 @@ const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
     'clicksInSession'
   ]),
   page_view: new Set([
+    'clientEventId',
     'isInitialLanding',
     'isReturningVisitor',
     'previousPage',
@@ -58,14 +62,16 @@ const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
     'pageVisitId'
   ]),
   page_exit: new Set([
+    'clientEventId',
     'activeDurationSec',
     'pageVisitId',
     'nextPage',
     'totalActiveSessionSec',
     'isUnload'
   ]),
-  click: new Set(['label', 'targetType', 'domain', 'scope', 'queryLength']),
+  click: new Set(['clientEventId', 'label', 'targetType', 'domain', 'scope', 'queryLength']),
   resource_open: new Set([
+    'clientEventId',
     'title',
     'categoryLabel',
     'clicksBeforeOpen',
@@ -77,6 +83,7 @@ const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
     'source'
   ]),
   event_open: new Set([
+    'clientEventId',
     'title',
     'category',
     'clicksBeforeOpen',
@@ -88,6 +95,7 @@ const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
     'source'
   ]),
   search: new Set([
+    'clientEventId',
     'query',
     'scope',
     'resultsCount',
@@ -95,19 +103,20 @@ const ALLOWED_METADATA_KEYS: Record<UxEventType, ReadonlySet<string>> = {
     'wasAutocorrected',
     'completionTrigger'
   ]),
-  search_result_click: new Set(['query', 'targetType', 'title', 'position']),
-  web_vital: new Set(['metric', 'value']),
-  page_performance: new Set(['loadTimeMs', 'ttfbMs', 'domInteractiveMs', 'isSlow']),
-  page_error: new Set(['message', 'source']),
-  broken_link: new Set(['href', 'reason']),
+  search_result_click: new Set(['clientEventId', 'query', 'targetType', 'title', 'position']),
+  web_vital: new Set(['clientEventId', 'metric', 'value']),
+  page_performance: new Set(['clientEventId', 'loadTimeMs', 'ttfbMs', 'domInteractiveMs', 'isSlow']),
+  page_error: new Set(['clientEventId', 'message', 'source']),
+  broken_link: new Set(['clientEventId', 'href', 'reason']),
   accessibility_audit: new Set([
+    'clientEventId',
     'missingAlt',
     'unlabeledButtons',
     'unlabeledInputs',
     'headingSkips',
     'missingMainLandmark'
   ]),
-  survey_response: new Set(['easyToUse', 'foundNeeded', 'focusTag'])
+  survey_response: new Set(['clientEventId', 'easyToUse', 'foundNeeded', 'focusTag'])
 };
 
 // Scrub potential PII (emails, phone numbers, SSNs, street addresses, PO Boxes, bearer/JWT tokens) and bound length safely
@@ -370,18 +379,28 @@ const defaultSupabaseTransport: AnalyticsTransport = {
 
     if (options?.keepalive && typeof fetch === 'function') {
       try {
+        let accessToken = SUPABASE_ANON_KEY;
+        try {
+          const { data } = await supabase.auth.getSession();
+          if (data?.session?.access_token) {
+            accessToken = data.session.access_token;
+          }
+        } catch {
+          // Fall back to public anon key if session lookup fails during unload
+        }
+
         const res = await fetch(`${SUPABASE_URL}/rest/v1/analytics_events`, {
           method: 'POST',
           keepalive: true,
           headers: {
             'Content-Type': 'application/json',
             apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            Prefer: 'return=minimal'
+            Authorization: `Bearer ${accessToken}`,
+            Prefer: 'return=minimal,resolution=ignore-duplicates'
           },
           body: JSON.stringify(events)
         });
-        if (res.ok) return { ok: true };
+        if (res.ok || res.status === 409) return { ok: true };
         return { ok: false, tableMissing: res.status === 404 };
       } catch {
         return { ok: false };
@@ -392,6 +411,9 @@ const defaultSupabaseTransport: AnalyticsTransport = {
     if (error) {
       const code = (error as { code?: string; message?: string }).code;
       const msg = (error as { message?: string }).message ?? '';
+      if (code === '23505') {
+        return { ok: true };
+      }
       const tableMissing = code === 'PGRST205' || code === '42P01' || msg.includes('schema cache');
       return { ok: false, tableMissing };
     }
@@ -425,6 +447,9 @@ export class UxAnalyticsTracker {
   private auditTimer: number | null = null;
   private linkCheckTimer: number | null = null;
   private lastReportedActiveSec = 0;
+  private eventSeq = 0;
+  private retryAttempt = 0;
+  private nextRetryAt = 0;
 
   private visitorId: string | null = null;
   private sessionId: string = createId('sess');
@@ -469,6 +494,7 @@ export class UxAnalyticsTracker {
     if (typeof window === 'undefined' || this.initialized || this.isDisabledFn()) return;
     this.initialized = true;
 
+    this.restoreRecoveryQueue();
     this.resolveSessionMeta();
     void this.resolveVisitorId().then(() => {
       if (!this.initialized) return;
@@ -480,7 +506,7 @@ export class UxAnalyticsTracker {
     });
 
     this.flushTimer = window.setInterval(() => {
-      void this.flush();
+      void this.flush(false, { respectBackoff: true });
     }, FLUSH_INTERVAL_MS);
 
     this.heartbeatTimer = window.setInterval(() => {
@@ -637,7 +663,16 @@ export class UxAnalyticsTracker {
       return false;
     }
 
-    const safeMetadata = sanitizeAnalyticsMetadata(params.eventType, params.metadata);
+    this.eventSeq += 1;
+    const rawId =
+      typeof params.metadata?.clientEventId === 'string' && params.metadata.clientEventId.trim()
+        ? params.metadata.clientEventId.trim()
+        : `${this.sessionId}_${this.eventSeq}_${this.now().toString(36)}`;
+
+    const safeMetadata = sanitizeAnalyticsMetadata(params.eventType, {
+      ...(params.metadata ?? {}),
+      clientEventId: rawId
+    });
 
     const row: UxAnalyticsEventRow = {
       visitor_id: this.visitorId,
@@ -653,10 +688,77 @@ export class UxAnalyticsTracker {
     };
 
     this.queue.push(row);
+    if (this.queue.length > MAX_RECOVERY_QUEUE_SIZE) {
+      this.queue.splice(0, this.queue.length - MAX_RECOVERY_QUEUE_SIZE);
+    }
     if (this.queue.length >= MAX_BATCH_SIZE) {
-      void this.flush();
+      void this.flush(false, { respectBackoff: true });
     }
     return true;
+  }
+
+  private persistRecoveryQueue(events: UxAnalyticsEventRow[]): void {
+    if (typeof window === 'undefined' || this.isDisabledFn()) return;
+    try {
+      const bounded = events.slice(-MAX_RECOVERY_QUEUE_SIZE);
+      if (bounded.length === 0) {
+        window.localStorage.removeItem(RECOVERY_QUEUE_KEY);
+      } else {
+        window.localStorage.setItem(RECOVERY_QUEUE_KEY, JSON.stringify(bounded));
+      }
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }
+
+  private clearRecoveryQueue(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(RECOVERY_QUEUE_KEY);
+    } catch {
+      // Ignore storage removal errors
+    }
+  }
+
+  private restoreRecoveryQueue(): void {
+    if (typeof window === 'undefined' || this.isDisabledFn()) return;
+    try {
+      const raw = window.localStorage.getItem(RECOVERY_QUEUE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        this.clearRecoveryQueue();
+        return;
+      }
+      const existingIds = new Set(
+        this.queue
+          .map((item) => item.metadata?.clientEventId)
+          .filter((id): id is string => typeof id === 'string')
+      );
+      const validRows: UxAnalyticsEventRow[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const row = item as UxAnalyticsEventRow;
+        if (
+          typeof row.visitor_id !== 'string' ||
+          typeof row.session_id !== 'string' ||
+          typeof row.event_type !== 'string' ||
+          typeof row.page_path !== 'string'
+        ) {
+          continue;
+        }
+        const cid = typeof row.metadata?.clientEventId === 'string' ? row.metadata.clientEventId : '';
+        if (cid && existingIds.has(cid)) continue;
+        if (cid) existingIds.add(cid);
+        validRows.push(row);
+      }
+      if (validRows.length > 0) {
+        this.queue = [...validRows, ...this.queue].slice(-MAX_RECOVERY_QUEUE_SIZE);
+      }
+      this.clearRecoveryQueue();
+    } catch {
+      this.clearRecoveryQueue();
+    }
   }
 
   public startSession(initialPage = '/resources'): void {
@@ -1571,9 +1673,13 @@ export class UxAnalyticsTracker {
     return this.activeTracker.getStats(this.now());
   }
 
-  public async flush(keepalive = false): Promise<number> {
+  public async flush(
+    keepalive = false,
+    options?: { respectBackoff?: boolean }
+  ): Promise<number> {
     if (this.isDisabledFn()) {
       this.queue = [];
+      this.clearRecoveryQueue();
       return 0;
     }
     if (this.pendingFlushPromise && !keepalive) {
@@ -1583,12 +1689,30 @@ export class UxAnalyticsTracker {
       return 0;
     }
 
+    if (!keepalive && options?.respectBackoff && this.now() < this.nextRetryAt) {
+      return 0;
+    }
+
     if (keepalive) {
       const batch = this.queue.splice(0, this.queue.length);
       try {
         const result = await this.transport.insertEvents(batch, { keepalive: true });
-        return result.ok ? batch.length : 0;
+        if (result.ok) {
+          this.retryAttempt = 0;
+          this.nextRetryAt = 0;
+          return batch.length;
+        }
+        if (result.tableMissing) {
+          this.tableMissingDisabled = true;
+          this.clearRecoveryQueue();
+          return 0;
+        }
+        this.queue = [...batch, ...this.queue].slice(-MAX_RECOVERY_QUEUE_SIZE);
+        this.persistRecoveryQueue(this.queue);
+        return 0;
       } catch {
+        this.queue = [...batch, ...this.queue].slice(-MAX_RECOVERY_QUEUE_SIZE);
+        this.persistRecoveryQueue(this.queue);
         return 0;
       }
     }
@@ -1598,14 +1722,31 @@ export class UxAnalyticsTracker {
       try {
         while (this.queue.length > 0 && !this.tableMissingDisabled) {
           const batch = this.queue.splice(0, this.queue.length);
-          const result = await this.transport.insertEvents(batch);
+          let result: { ok: boolean; tableMissing?: boolean };
+          try {
+            result = await this.transport.insertEvents(batch);
+          } catch {
+            result = { ok: false };
+          }
           if (!result.ok) {
             if (result.tableMissing) {
               this.tableMissingDisabled = true;
+              this.clearRecoveryQueue();
+            } else {
+              this.queue = [...batch, ...this.queue].slice(-MAX_RECOVERY_QUEUE_SIZE);
+              this.retryAttempt = Math.min(6, this.retryAttempt + 1);
+              const backoffMs = Math.min(60_000, 2000 * Math.pow(2, this.retryAttempt - 1));
+              this.nextRetryAt = this.now() + backoffMs;
+              this.persistRecoveryQueue(this.queue);
             }
             break;
           }
+          this.retryAttempt = 0;
+          this.nextRetryAt = 0;
           totalSent += batch.length;
+        }
+        if (this.queue.length === 0 && !this.tableMissingDisabled) {
+          this.clearRecoveryQueue();
         }
         return totalSent;
       } catch {
@@ -1621,6 +1762,8 @@ export class UxAnalyticsTracker {
   public optOutAndClear(): void {
     setAnalyticsOptedOut(true);
     this.queue = [];
+    this.retryAttempt = 0;
+    this.nextRetryAt = 0;
     this.deferredVitals.clear();
     this.recentDedupe.clear();
     this.pendingSearchDraft = null;
@@ -1636,6 +1779,7 @@ export class UxAnalyticsTracker {
         LAST_SESSION_STORAGE_KEY,
         SESSION_START_SENT_KEY,
         FALLBACK_VISITOR_ID_KEY,
+        RECOVERY_QUEUE_KEY,
         'civicbridge_ux_survey_last_at'
       ];
       for (const key of keysToRemove) {

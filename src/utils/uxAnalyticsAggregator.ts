@@ -168,7 +168,8 @@ export function aggregateUxAnalytics(
     return buildEmptySummary();
   }
 
-  // Deduplicate singleton telemetry events per session/page (preserving latest measurement)
+  // Deduplicate exact clientEventId retries AND singleton telemetry events per session/page (preserving latest measurement)
+  const seenClientEventIds = new Set<string>();
   const seenSessionStart = new Set<string>();
   const latestPerfBySessionPage = new Map<string, number>();
   const latestAuditBySessionPage = new Map<string, number>();
@@ -191,6 +192,14 @@ export function aggregateUxAnalytics(
   const deduped: UxAnalyticsEventRow[] = [];
   for (let i = 0; i < sorted.length; i++) {
     const row = sorted[i];
+    const clientEventId =
+      typeof row.metadata?.clientEventId === 'string' && row.metadata.clientEventId.trim()
+        ? `${row.session_id}|${row.metadata.clientEventId.trim()}`
+        : null;
+    if (clientEventId) {
+      if (seenClientEventIds.has(clientEventId)) continue;
+      seenClientEventIds.add(clientEventId);
+    }
     if (row.event_type === 'session_start') {
       if (seenSessionStart.has(row.session_id)) continue;
       seenSessionStart.add(row.session_id);

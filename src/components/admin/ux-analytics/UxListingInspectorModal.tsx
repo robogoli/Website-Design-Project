@@ -1,9 +1,10 @@
 // Drilldown modal inspecting UX engagement metrics for an individual Resource or Community Event
 
-import React, { useEffect } from 'react';
+import React from 'react';
 import { X, MousePointerClick, Search, Smartphone, Monitor, Clock } from 'lucide-react';
 import type { UxListingEngagementStat } from '../../../types/analytics';
 import { formatDurationCompact } from './UxCharts';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 interface UxListingInspectorModalProps {
   kind: 'resource' | 'event';
@@ -16,14 +17,7 @@ export const UxListingInspectorModal: React.FC<UxListingInspectorModalProps> = (
   item,
   onClose
 }) => {
-  useEffect(() => {
-    if (!item) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [item, onClose]);
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(item), { onClose });
 
   if (!item) return null;
 
@@ -42,6 +36,7 @@ export const UxListingInspectorModal: React.FC<UxListingInspectorModalProps> = (
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-lg bg-white border border-stone-200 rounded-xl p-5 sm:p-6 space-y-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >

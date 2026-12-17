@@ -1,14 +1,36 @@
 // Import React and state hooks for Event Manager views, filtering, and CRUD dialogs
 import React, { useMemo, useState } from 'react';
 // Import action icons
-import { Plus, Search, Calendar, Table as TableIcon, UploadCloud, AlertTriangle, Loader2 } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  Calendar,
+  Table as TableIcon,
+  UploadCloud,
+  AlertTriangle,
+  Loader2,
+  CheckCircle2
+} from 'lucide-react';
 // Import AdminEventRecord interface and Event Manager subcomponents
-import type { AdminEventRecord } from '../../../types/admin';
-import { formatVerificationStamp } from '../../../utils/adminApi';
+import type {
+  AdminEventRecord,
+  BaselineEventImportPreview,
+  BaselineSyncResult
+} from '../../../types/admin';
+import {
+  formatVerificationStamp,
+  previewBaselineEventsImport
+} from '../../../utils/adminApi';
 import { scoreEventMatch } from '../../../utils/resourceSearch';
+import {
+  clearVerificationMetadata,
+  validateVerifiedEventMetadata
+} from '../../../utils/verification';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 import { EventTable, isPastEventDate } from '../events/EventTable';
 import { EventForm } from '../events/EventForm';
 import { EventCalendar } from '../events/EventCalendar';
+import { BaselineImportPreviewModal } from '../BaselineImportPreviewModal';
 
 // Props passed into EventsPage from AdminDashboard
 interface EventsPageProps {
@@ -20,7 +42,7 @@ interface EventsPageProps {
   onClearMountTrigger?: () => void;
   onSaveEvent: (eventItem: AdminEventRecord, isNew: boolean) => Promise<void>;
   onDeleteEvent: (eventItem: AdminEventRecord) => Promise<void>;
-  onImportBaselineEvents: () => Promise<void>;
+  onImportBaselineEvents: (options?: { restoreDeletedIds?: string[] }) => Promise<BaselineSyncResult>;
 }
 
 // Phase 4 Event Management page supporting search, upcoming/past filtering, calendar view, and CRUD
@@ -42,12 +64,26 @@ export const EventsPage: React.FC<EventsPageProps> = ({
   const [viewMode, setViewMode] = useState<'table' | 'calendar'>('table');
 
   const [editingEvent, setEditingEvent] = useState<AdminEventRecord | null>(null);
+  const [formNotice, setFormNotice] = useState('');
   const [isFormOpen, setIsFormOpen] = useState(openAddOnMount);
   const [deletingEvent, setDeletingEvent] = useState<AdminEventRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+
+  // Dry-run baseline import preview modal state
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [isExecutingImport, setIsExecutingImport] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [eventPreview, setEventPreview] = useState<BaselineEventImportPreview | null>(null);
+
+  const deleteDialogRef = useFocusTrap<HTMLDivElement>(Boolean(deletingEvent), {
+    onClose: () => {
+      if (!isDeleting) setDeletingEvent(null);
+    }
+  });
 
   // Apply timeline, verification, publication, and relevance-scored search filters
   const filteredEvents = useMemo(() => {
@@ -78,6 +114,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
   const handleCloseForm = () => {
     setIsFormOpen(false);
     setEditingEvent(null);
+    setFormNotice('');
     onClearMountTrigger?.();
   };
 
@@ -93,21 +130,41 @@ export const EventsPage: React.FC<EventsPageProps> = ({
     }
   };
 
+  // Require real verification evidence when verifying; always clear verification metadata when un-verifying
   const handleToggleVerify = async (evt: AdminEventRecord) => {
+    if (evt.isVerified) {
+      setBusyId(evt.id);
+      setErrorMessage('');
+      try {
+        await onSaveEvent(clearVerificationMetadata(evt), false);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to update event verification.');
+      } finally {
+        setBusyId(null);
+      }
+      return;
+    }
+
+    const candidate: AdminEventRecord = {
+      ...evt,
+      isVerified: true,
+      verificationDate: evt.verificationDate || formatVerificationStamp()
+    };
+
+    const validationError = validateVerifiedEventMetadata(candidate);
+    if (validationError) {
+      setEditingEvent(candidate);
+      setFormNotice(
+        `${validationError} Confirm the organizer verification source before marking "${evt.title}" verified.`
+      );
+      setIsFormOpen(true);
+      return;
+    }
+
     setBusyId(evt.id);
     setErrorMessage('');
-    const nextVerified = !evt.isVerified;
     try {
-      await onSaveEvent(
-        {
-          ...evt,
-          isVerified: nextVerified,
-          verificationDate: nextVerified
-            ? evt.verificationDate || formatVerificationStamp()
-            : undefined
-        },
-        false
-      );
+      await onSaveEvent(candidate, false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to update event verification.');
     } finally {
@@ -129,15 +186,37 @@ export const EventsPage: React.FC<EventsPageProps> = ({
     }
   };
 
-  const handleImport = async () => {
-    setIsImporting(true);
+  const handleOpenImportPreview = async () => {
+    setIsPreviewOpen(true);
+    setIsLoadingPreview(true);
+    setPreviewError('');
+    setStatusMessage('');
+    setEventPreview(null);
+    try {
+      const preview = await previewBaselineEventsImport();
+      setEventPreview(preview);
+    } catch (err) {
+      setPreviewError(
+        err instanceof Error ? err.message : 'Unable to inspect baseline event catalog.'
+      );
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
+
+  const handleConfirmImport = async (selected: { restoreEventIds: string[] }) => {
+    setIsExecutingImport(true);
     setErrorMessage('');
     try {
-      await onImportBaselineEvents();
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to import baseline events.');
+      const result = await onImportBaselineEvents({
+        restoreDeletedIds: selected.restoreEventIds
+      });
+      setIsPreviewOpen(false);
+      setStatusMessage(
+        `Baseline events sync complete: ${result.importedCount} new added, ${result.restoredCount} deleted event(s) restored, ${result.existingSkippedCount} existing event(s) preserved untouched, and ${result.deletedSkippedCount} deleted baseline event(s) excluded.`
+      );
     } finally {
-      setIsImporting(false);
+      setIsExecutingImport(false);
     }
   };
 
@@ -154,15 +233,15 @@ export const EventsPage: React.FC<EventsPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {tableReady && events.length === 0 && (
+          {tableReady && (
             <button
               type="button"
-              disabled={isImporting}
-              onClick={handleImport}
+              disabled={isLoadingPreview || isExecutingImport}
+              onClick={handleOpenImportPreview}
               className="min-h-[40px] px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <UploadCloud className="w-4 h-4" aria-hidden="true" />
-              <span>{isImporting ? 'Importing...' : 'Import Baseline Events'}</span>
+              <span>{events.length === 0 ? 'Import Baseline Events' : 'Check Baseline Sync'}</span>
             </button>
           )}
           <button
@@ -170,6 +249,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
             disabled={!tableReady}
             onClick={() => {
               setEditingEvent(null);
+              setFormNotice('');
               setIsFormOpen(true);
             }}
             className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -179,6 +259,13 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           </button>
         </div>
       </div>
+
+      {statusMessage && (
+        <div role="status" className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-950 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
 
       {errorMessage && (
         <div role="alert" className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
@@ -272,6 +359,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           busyId={busyId}
           onEdit={(evt) => {
             setEditingEvent(evt);
+            setFormNotice('');
             setIsFormOpen(true);
           }}
           onRequestDelete={(evt) => setDeletingEvent(evt)}
@@ -283,6 +371,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           events={filteredEvents}
           onSelectEvent={(evt) => {
             setEditingEvent(evt);
+            setFormNotice('');
             setIsFormOpen(true);
           }}
         />
@@ -291,6 +380,7 @@ export const EventsPage: React.FC<EventsPageProps> = ({
       {isFormOpen && (
         <EventForm
           initialEvent={editingEvent}
+          initialNotice={formNotice}
           onSave={onSaveEvent}
           onClose={handleCloseForm}
         />
@@ -302,8 +392,15 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           aria-modal="true"
           aria-labelledby="delete-event-heading"
           className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeleting) setDeletingEvent(null);
+          }}
         >
-          <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl">
+          <div
+            ref={deleteDialogRef}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-stone-200 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl"
+          >
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-xl bg-red-50 text-red-700 shrink-0">
                 <AlertTriangle className="w-5 h-5" aria-hidden="true" />
@@ -340,6 +437,18 @@ export const EventsPage: React.FC<EventsPageProps> = ({
           </div>
         </div>
       )}
+
+      <BaselineImportPreviewModal
+        isOpen={isPreviewOpen}
+        title="Baseline Events Sync Preview"
+        description="Inspect missing baseline community events before importing. Any edited, unpublished, or previously deleted events remain untouched."
+        isLoadingPreview={isLoadingPreview}
+        isExecuting={isExecutingImport}
+        previewError={previewError}
+        eventPreview={eventPreview}
+        onConfirm={handleConfirmImport}
+        onClose={() => setIsPreviewOpen(false)}
+      />
     </div>
   );
 };

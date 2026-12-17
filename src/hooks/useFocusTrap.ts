@@ -1,42 +1,114 @@
-// Import React lifecycle and ref hooks for managing DOM focus trapping
+// Accessible focus trap hook locking keyboard Tab/Shift+Tab navigation and Escape handling inside open dialogs
 import { useEffect, useRef } from 'react';
 
-// Custom accessibility hook ensuring keyboard focus is trapped inside modal dialogs
-export function useFocusTrap<T extends HTMLElement>(isOpen: boolean) {
-  // Reference to the modal dialog container DOM element
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'details > summary',
+  '[tabindex]:not([tabindex="-1"])'
+].join(', ');
+
+function getVisibleFocusables(container: HTMLElement): HTMLElement[] {
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  return candidates.filter((el) => {
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') {
+      return false;
+    }
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+    return el.getClientRects().length > 0;
+  });
+}
+
+export interface UseFocusTrapOptions {
+  onClose?: () => void;
+}
+
+export function useFocusTrap<T extends HTMLElement>(
+  isOpen: boolean,
+  options?: UseFocusTrapOptions
+) {
   const containerRef = useRef<T>(null);
-  
-  // Store the element that had focus prior to the modal opening so focus can be returned
   const previousFocus = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(options?.onClose);
 
-  // Focus management effect that activates whenever modal open state changes
   useEffect(() => {
-    // If the modal is closed, do not perform focus trapping
-    if (!isOpen) return;
+    onCloseRef.current = options?.onClose;
+  }, [options?.onClose]);
 
-    // Capture the currently focused element before the modal took over the screen
-    previousFocus.current = document.activeElement as HTMLElement | null;
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
 
-    // Query all natively interactive focusable elements inside the modal container
-    const focusables = containerRef.current?.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    );
+    previousFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    // Automatically focus the first interactive element inside the modal on render
-    focusables?.[0]?.focus();
+    const container = containerRef.current;
+    if (!container) return;
 
-    // Cleanup function that executes when the modal is closed or unmounted
+    // Ensure initial focus lands cleanly inside the dialog
+    const focusables = getVisibleFocusables(container);
+    const activeAlreadyInside =
+      document.activeElement instanceof HTMLElement && container.contains(document.activeElement);
+
+    if (!activeAlreadyInside) {
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        if (!container.hasAttribute('tabindex')) {
+          container.setAttribute('tabindex', '-1');
+        }
+        container.focus();
+      }
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && onCloseRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+
+      if (event.key !== 'Tab') return;
+
+      const currentFocusables = getVisibleFocusables(container);
+      if (currentFocusables.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+
+      const first = currentFocusables[0];
+      const last = currentFocusables[currentFocusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (event.shiftKey) {
+        if (!active || active === first || !container.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !container.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown, true);
+
     return () => {
-      // Restore keyboard focus back to the triggering element to preserve accessibility
-      if (previousFocus.current && typeof previousFocus.current.focus === 'function') {
-        previousFocus.current.focus();
-      } else if (typeof document !== 'undefined' && document.body) {
-        // Fallback to document body if previously focused element was removed from the DOM
-        document.body.focus();
+      document.removeEventListener('keydown', handleKeyDown, true);
+      const target = previousFocus.current;
+      if (target && target.isConnected && typeof target.focus === 'function') {
+        target.focus();
       }
     };
   }, [isOpen]);
 
-  // Return the container ref for attachment to modal JSX elements
   return containerRef;
 }

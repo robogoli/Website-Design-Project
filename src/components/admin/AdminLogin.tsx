@@ -1,5 +1,5 @@
 // Import React hooks for controlled form state and loading/error status
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 // Import vector icons for lock mark, password toggle, navigation return, and error alerts
 import { ShieldCheck, Eye, EyeOff, ArrowLeft, AlertCircle, Loader2 } from 'lucide-react';
 // Import Supabase administrator sign-in and verification helper
@@ -31,6 +31,10 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Readable authentication or authorization failure message
   const [errorMessage, setErrorMessage] = useState(initialError);
+
+  useEffect(() => {
+    setErrorMessage(initialError);
+  }, [initialError]);
 
   // Submit administrator email and password through Supabase Auth
   const handleSubmit = async (e: React.FormEvent) => {

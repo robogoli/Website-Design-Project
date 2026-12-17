@@ -7,7 +7,7 @@ import type { AdminUserRecord } from '../types/admin';
 
 // Result returned when checking whether the active browser user holds admin access
 export interface AdminAuthResult {
-  // True only when a non-anonymous user is verified against public.admin_users
+  // True only when a server-verified non-anonymous user is active in public.admin_users
   isAdmin: boolean;
   // Authenticated non-anonymous Supabase user object when signed in
   user: User | null;
@@ -17,7 +17,8 @@ export interface AdminAuthResult {
   error?: string;
 }
 
-// Inspect the current Supabase session and confirm administrator status in public.admin_users
+// Inspect the current Supabase session, validate the JWT on the Auth server,
+// and confirm active administrator status in public.admin_users
 export async function checkAdminAccess(): Promise<AdminAuthResult> {
   // Retrieve current active Supabase session without minting an anonymous visitor account
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
@@ -32,10 +33,29 @@ export async function checkAdminAccess(): Promise<AdminAuthResult> {
     };
   }
 
-  // Extract signed-in user from session if present
-  const user = sessionData.session?.user ?? null;
+  const localSession = sessionData.session;
+  if (!localSession?.user) {
+    return {
+      isAdmin: false,
+      user: null,
+      adminRecord: null
+    };
+  }
 
-  // Reject missing sessions and anonymous public visitor sessions immediately
+  // Validate session authenticity and revocation status directly against the Supabase Auth server
+  const { data: userData, error: userError } = await supabase.auth.getUser(localSession.access_token);
+  if (userError) {
+    return {
+      isAdmin: false,
+      user: null,
+      adminRecord: null,
+      error: userError.message || 'Your administrator session expired. Please sign in again.'
+    };
+  }
+
+  const user = userData.user ?? null;
+
+  // Reject missing users, anonymous visitor sessions, or email-less accounts immediately
   if (!user || user.is_anonymous || !user.email) {
     return {
       isAdmin: false,

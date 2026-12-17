@@ -133,6 +133,38 @@ export interface AdminSchemaStatus {
   analyticsTableReady?: boolean;
   // True if public.deleted_baseline_feedbacks exists in Supabase
   feedbackTrackingTableReady?: boolean;
+  // True if public.deleted_baseline_resources exists in Supabase
+  resourcesTrackingTableReady?: boolean;
+  // True if public.deleted_baseline_events exists in Supabase
+  eventsTrackingTableReady?: boolean;
+  // Non-missing-table error encountered while checking schema readiness
+  schemaError?: string | null;
+}
+
+// Non-destructive dry-run diff preview before importing baseline directory resources
+export interface BaselineResourceImportPreview {
+  totalBaseline: number;
+  newItems: ResourceItem[];
+  existingSkippedIds: string[];
+  deletedSkippedIds: string[];
+  deletedSkippedItems: ResourceItem[];
+}
+
+// Non-destructive dry-run diff preview before importing baseline community events
+export interface BaselineEventImportPreview {
+  totalBaseline: number;
+  newItems: CommunityEvent[];
+  existingSkippedIds: string[];
+  deletedSkippedIds: string[];
+  deletedSkippedItems: CommunityEvent[];
+}
+
+// Summary returned after executing a non-overwriting baseline import
+export interface BaselineSyncResult {
+  importedCount: number;
+  restoredCount: number;
+  existingSkippedCount: number;
+  deletedSkippedCount: number;
 }
 
 // Local administrator UI preferences stored safely in localStorage (non-sensitive only)

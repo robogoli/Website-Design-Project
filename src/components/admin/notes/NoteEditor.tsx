@@ -2,8 +2,9 @@
 import React, { useState } from 'react';
 // Import Close icon and loading spinner
 import { X, Loader2 } from 'lucide-react';
-// Import AdminNote interface
+// Import AdminNote interface and focus trap hook
 import type { AdminNote } from '../../../types/admin';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
 
 // Props accepted by NoteEditor modal
 interface NoteEditorProps {
@@ -23,6 +24,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onClose
 }) => {
   const isNew = !initialNote;
+  const dialogRef = useFocusTrap<HTMLDivElement>(true, { onClose });
 
   const [title, setTitle] = useState(initialNote?.title ?? '');
   const [content, setContent] = useState(initialNote?.content ?? '');
@@ -74,8 +76,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       aria-modal="true"
       aria-labelledby="note-editor-heading"
       className="fixed inset-0 z-50 bg-stone-900/60 flex items-center justify-center p-4"
+      onClick={onClose}
     >
-      <div className="bg-white border border-stone-200 rounded-2xl w-full max-w-xl flex flex-col overflow-hidden shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="bg-white border border-stone-200 rounded-2xl w-full max-w-xl flex flex-col overflow-hidden shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="px-6 py-4 border-b border-stone-200 flex items-center justify-between gap-4">
           <h2 id="note-editor-heading" className="text-lg font-bold font-serif text-stone-900">
             {isNew ? 'New Private Internal Note' : 'Edit Internal Note'}

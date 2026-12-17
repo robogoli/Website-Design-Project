@@ -15,10 +15,12 @@ import {
   ExternalLink,
   Menu,
   X,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 // Import typed Admin navigation keys and schema readiness state
 import type { AdminSchemaStatus, AdminTabKey } from '../../types/admin';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 // Navigation metadata connecting sidebar tabs to readable titles and icons
 const NAV_ITEMS: Array<{
@@ -53,6 +55,10 @@ interface AdminLayoutProps {
   onOpenPublicSite: () => void;
   // Schema readiness flags indicating any missing Supabase tables
   schemaStatus: AdminSchemaStatus | null;
+  // Real load errors surfaced explicitly rather than masked as empty data
+  loadErrors?: string[];
+  // Callback retrying dashboard dataset load
+  onRetryLoad?: () => void;
   // Active page body rendered inside the main viewport
   children: React.ReactNode;
 }
@@ -66,17 +72,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   onLogout,
   onOpenPublicSite,
   schemaStatus,
+  loadErrors = [],
+  onRetryLoad,
   children
 }) => {
   // Controls mobile sidebar drawer visibility
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileDrawerRef = useFocusTrap<HTMLElement>(mobileMenuOpen, {
+    onClose: () => setMobileMenuOpen(false)
+  });
 
   // Locate human-readable active section title for header breadcrumbs
   const currentNav = NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0];
 
   // Collect names of any database tables not yet created in Supabase
   const missingTables: string[] = [];
-  if (schemaStatus) {
+  if (schemaStatus && !schemaStatus.schemaError) {
     if (!schemaStatus.resourcesTableReady) missingTables.push('community_resources');
     if (!schemaStatus.eventsTableReady) missingTables.push('community_events');
     if (!schemaStatus.notesTableReady) missingTables.push('admin_notes');
@@ -84,6 +95,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (schemaStatus.analyticsTableReady === false) missingTables.push('analytics_events');
     if (schemaStatus.feedbackTrackingTableReady === false) {
       missingTables.push('deleted_baseline_feedbacks');
+    }
+    if (schemaStatus.resourcesTrackingTableReady === false) {
+      missingTables.push('deleted_baseline_resources');
+    }
+    if (schemaStatus.eventsTrackingTableReady === false) {
+      missingTables.push('deleted_baseline_events');
     }
   }
 
@@ -156,13 +173,21 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
       {/* Mobile slide-over navigation drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin navigation menu"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
           <div
             className="fixed inset-0 bg-stone-900/50"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative w-72 max-w-[85vw] bg-white border-r border-stone-200 h-full z-10 flex flex-col">
+          <aside
+            ref={mobileDrawerRef}
+            className="relative w-72 max-w-[85vw] bg-white border-r border-stone-200 h-full z-10 flex flex-col"
+          >
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -212,6 +237,38 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
         {/* Main dashboard content region */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {/* Explicit load error banner when Supabase requests fail rather than silent empty states */}
+          {loadErrors.length > 0 && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-300 text-red-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="text-xs sm:text-sm space-y-1">
+                  <p className="font-semibold">
+                    Some admin datasets failed to load from Supabase
+                  </p>
+                  <ul className="list-disc pl-4 space-y-0.5 text-red-900/90">
+                    {loadErrors.map((msg, idx) => (
+                      <li key={idx}>{msg}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              {onRetryLoad && (
+                <button
+                  type="button"
+                  onClick={onRetryLoad}
+                  className="px-3.5 py-2 rounded-xl bg-red-800 hover:bg-red-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Actionable database migration banner when any admin table has not been created yet */}
           {missingTables.length > 0 && (
             <div
@@ -225,7 +282,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     Supabase SQL migration pending for: {missingTables.join(', ')}
                   </p>
                   <p className="text-amber-900/80">
-                    Run <code className="font-mono text-xs">supabase/admin_schema.sql</code> in your Supabase SQL Editor, then open Settings or Resources to import baseline data.
+                    Run the ordered SQL migrations in <code className="font-mono text-xs">supabase/</code> in your Supabase SQL Editor, then open Settings or Resources to import baseline data.
                   </p>
                 </div>
               </div>

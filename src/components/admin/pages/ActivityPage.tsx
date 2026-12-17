@@ -1,9 +1,11 @@
 // Import React and state hooks for searching and filtering audit logs
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 // Import Search and Refresh icons
 import { Search, RefreshCw } from 'lucide-react';
 // Import AdminActivityLog interface
 import type { AdminActivityLog } from '../../../types/admin';
+// Import shared accessible pagination controls
+import { PaginationControls } from '../../PaginationControls';
 
 // Props accepted by ActivityPage
 interface ActivityPageProps {
@@ -23,6 +25,8 @@ export const ActivityPage: React.FC<ActivityPageProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [entityFilter, setEntityFilter] = useState<'all' | AdminActivityLog['entityType']>('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const PAGE_SIZE = 25;
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Filter logs by search term and entity type
   const filteredLogs = useMemo(() => {
@@ -40,6 +44,17 @@ export const ActivityPage: React.FC<ActivityPageProps> = ({
       );
     });
   }, [logs, searchTerm, entityFilter]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, entityFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedLogs = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredLogs.slice(start, start + PAGE_SIZE);
+  }, [filteredLogs, safePage]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -129,7 +144,7 @@ export const ActivityPage: React.FC<ActivityPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {filteredLogs.map((log) => (
+                {paginatedLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-stone-50/80 transition-colors">
                     <td className={`px-4 ${compactTables ? 'py-2' : 'py-3'} font-medium text-stone-900`}>
                       <span>{log.action}</span>
@@ -153,6 +168,18 @@ export const ActivityPage: React.FC<ActivityPageProps> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {!isLoading && filteredLogs.length > 0 && (
+          <div className="px-4 pb-3 border-t border-stone-100">
+            <PaginationControls
+              currentPage={safePage}
+              totalItems={filteredLogs.length}
+              pageSize={PAGE_SIZE}
+              onPageChange={setCurrentPage}
+              itemLabel="activity records"
+              ariaLabel="Activity log pagination"
+            />
           </div>
         )}
       </div>

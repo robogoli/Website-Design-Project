@@ -36,7 +36,7 @@ export const CallPromptModal: React.FC<CallPromptModalProps> = ({
   onClose,
   onCopy
 }) => {
-  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen, { onClose });
 
   // Do not render DOM nodes when the modal is closed
   if (!isOpen) return null;

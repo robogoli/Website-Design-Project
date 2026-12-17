@@ -120,6 +120,8 @@ export interface CommunityEvent {
   verificationDate?: string;
   // Optional authoritative source verifying event details
   verificationSource?: string;
+  // Optional public verification source URL for event details
+  sourceUrl?: string;
 }
 
 // Data model for resident-submitted tips, updates, and notes on the Community Board

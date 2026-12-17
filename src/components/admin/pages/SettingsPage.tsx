@@ -3,7 +3,19 @@ import React, { useState } from 'react';
 // Import icons for account status, preferences, database migration, and logout
 import { ShieldCheck, LogOut, Database, CheckCircle2, Copy, Check } from 'lucide-react';
 // Import typed Admin settings interfaces
-import type { AdminPreferences, AdminSchemaStatus, AdminTabKey } from '../../../types/admin';
+import type {
+  AdminPreferences,
+  AdminSchemaStatus,
+  AdminTabKey,
+  BaselineEventImportPreview,
+  BaselineResourceImportPreview,
+  BaselineSyncResult
+} from '../../../types/admin';
+import {
+  previewBaselineEventsImport,
+  previewBaselineResourcesImport
+} from '../../../utils/adminApi';
+import { BaselineImportPreviewModal } from '../BaselineImportPreviewModal';
 
 // Props passed into SettingsPage
 interface SettingsPageProps {
@@ -15,7 +27,10 @@ interface SettingsPageProps {
   schemaStatus: AdminSchemaStatus | null;
   resourcesCount: number;
   eventsCount: number;
-  onImportBaselineData: () => Promise<void>;
+  onImportBaselineData: (options?: {
+    restoreResourceIds?: string[];
+    restoreEventIds?: string[];
+  }) => Promise<{ resources: BaselineSyncResult; events: BaselineSyncResult }>;
   onImportBaselineFeedback?: () => Promise<{ importedCount: number; skippedDeletedCount: number }>;
   onLogout: () => void;
 }
@@ -34,26 +49,56 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onImportBaselineFeedback,
   onLogout
 }) => {
-  const [isImporting, setIsImporting] = useState(false);
   const [isImportingFeedback, setIsImportingFeedback] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
 
-  // Trigger safe baseline mockData migration into Supabase directory & event tables ONLY
-  const handleRunImport = async () => {
-    setIsImporting(true);
+  // Dry-run preview modal state for combined baseline resource & event sync
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [isExecutingImport, setIsExecutingImport] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [resourcePreview, setResourcePreview] = useState<BaselineResourceImportPreview | null>(null);
+  const [eventPreview, setEventPreview] = useState<BaselineEventImportPreview | null>(null);
+
+  // Open non-destructive dry-run comparison before running baseline resource & event sync
+  const handleOpenBaselinePreview = async () => {
+    setIsPreviewOpen(true);
+    setIsLoadingPreview(true);
+    setPreviewError('');
     setStatusMessage('');
+    setResourcePreview(null);
+    setEventPreview(null);
     try {
-      await onImportBaselineData();
-      setStatusMessage(
-        'Baseline resources and events were synchronized to Supabase successfully. Community feedback was left unchanged.'
-      );
+      const [resPrev, evtPrev] = await Promise.all([
+        previewBaselineResourcesImport(),
+        previewBaselineEventsImport()
+      ]);
+      setResourcePreview(resPrev);
+      setEventPreview(evtPrev);
     } catch (err) {
-      setStatusMessage(
-        err instanceof Error ? err.message : 'Unable to import baseline data right now.'
+      setPreviewError(
+        err instanceof Error ? err.message : 'Unable to compare baseline records with Supabase.'
       );
     } finally {
-      setIsImporting(false);
+      setIsLoadingPreview(false);
+    }
+  };
+
+  // Execute non-overwriting baseline directory & events import with any optional explicit restores
+  const handleConfirmBaselineImport = async (selected: {
+    restoreResourceIds: string[];
+    restoreEventIds: string[];
+  }) => {
+    setIsExecutingImport(true);
+    try {
+      const { resources, events } = await onImportBaselineData(selected);
+      setIsPreviewOpen(false);
+      setStatusMessage(
+        `Baseline sync complete (feedback untouched): Resources — ${resources.importedCount} new, ${resources.restoredCount} restored, ${resources.existingSkippedCount} existing preserved, ${resources.deletedSkippedCount} deleted excluded. Events — ${events.importedCount} new, ${events.restoredCount} restored, ${events.existingSkippedCount} existing preserved, ${events.deletedSkippedCount} deleted excluded.`
+      );
+    } finally {
+      setIsExecutingImport(false);
     }
   };
 
@@ -265,10 +310,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {schemaStatus?.feedbackTrackingTableReady ? 'Ready' : 'Migration Needed'}
             </dd>
           </div>
+          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
+            <dt className="font-mono text-xs text-stone-700">deleted_baseline_resources</dt>
+            <dd className="text-xs font-semibold text-stone-900">
+              {schemaStatus?.resourcesTrackingTableReady ? 'Ready' : 'Migration Needed'}
+            </dd>
+          </div>
+          <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex items-center justify-between">
+            <dt className="font-mono text-xs text-stone-700">deleted_baseline_events</dt>
+            <dd className="text-xs font-semibold text-stone-900">
+              {schemaStatus?.eventsTrackingTableReady ? 'Ready' : 'Migration Needed'}
+            </dd>
+          </div>
         </dl>
 
         {statusMessage && (
-          <p className="text-xs font-medium text-stone-800 p-3 rounded-xl bg-stone-100 border border-stone-200">
+          <p role="status" className="text-xs font-medium text-stone-800 p-3 rounded-xl bg-stone-100 border border-stone-200">
             {statusMessage}
           </p>
         )}
@@ -276,15 +333,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="space-y-3 pt-2 border-t border-stone-100">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-stone-500">
-              Syncs all baseline resources and events (15 individually verified, 259 pending review, and 57 baseline events) into Supabase without touching community feedback or overwriting newer custom IDs.
+              Preview and insert missing baseline resources (15 individually verified, 259 pending review) and 57 baseline events. Existing edits, drafts, archives, and deleted baseline items are strictly preserved.
             </p>
             <button
               type="button"
-              disabled={isImporting || !schemaStatus?.resourcesTableReady || !schemaStatus?.eventsTableReady}
-              onClick={handleRunImport}
+              disabled={
+                isLoadingPreview ||
+                isExecutingImport ||
+                !schemaStatus?.resourcesTableReady ||
+                !schemaStatus?.eventsTableReady
+              }
+              onClick={handleOpenBaselinePreview}
               className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-950 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
             >
-              {isImporting ? 'Importing Baseline Data...' : 'Import Baseline Directory & Events'}
+              {isLoadingPreview || isExecutingImport
+                ? 'Checking Baseline Data...'
+                : 'Preview & Sync Baseline Data'}
             </button>
           </div>
 
@@ -305,6 +369,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
         </div>
       </section>
+
+      <BaselineImportPreviewModal
+        isOpen={isPreviewOpen}
+        title="Baseline Directory & Events Sync Preview"
+        description="Review missing baseline resources and events before importing. Existing administrator edits, unpublished items, archived records, and intentionally deleted baseline records remain preserved."
+        isLoadingPreview={isLoadingPreview}
+        isExecuting={isExecutingImport}
+        previewError={previewError}
+        resourcePreview={resourcePreview}
+        eventPreview={eventPreview}
+        onConfirm={handleConfirmBaselineImport}
+        onClose={() => setIsPreviewOpen(false)}
+      />
     </div>
   );
 };

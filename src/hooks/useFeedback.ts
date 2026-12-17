@@ -42,30 +42,58 @@ export function useFeedback() {
 
   // State storing the most recent incoming community note for displaying a real-time toast banner
   const [recentNotification, setRecentNotification] = useState<NewNoteNotification | null>(null);
+  // Surfaced error message if toggling a helpful upvote fails
+  const [likeError, setLikeError] = useState<string | null>(null);
+
+  const clearLikeError = useCallback(() => {
+    setLikeError(null);
+  }, []);
 
   // Primary effect fetching community feedback from Supabase and subscribing to live database changes
   useEffect(() => {
     // Flag preventing state updates if component unmounts while request is in-flight
     let active = true;
 
-    // Fetch authoritative community feedback rows directly from Supabase
+    // Fetch authoritative community feedback rows directly from Supabase using paginated ranges
     async function loadAuthoritativeFeedback() {
       try {
-        const { data, error } = await supabase
-          .from('community_feedbacks')
-          .select('*')
-          .order('created_at', { ascending: false });
+        const PAGE_SIZE = 500;
+        const allRows: FeedbackRow[] = [];
+        let from = 0;
 
-        if (!active) return;
+        while (true) {
+          const { data, error } = await supabase
+            .from('community_feedbacks')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
+
+          if (!active) return;
+
+          if (error) {
+            const resolved = resolveFeedbackLoadResult({
+              data: null,
+              error
+            });
+            console.error('Error loading community feedback:', error);
+            setFeedbacks(resolved.feedbacks);
+            setIsFallbackData(resolved.isFallbackData);
+            setLoadError(resolved.loadError);
+            return;
+          }
+
+          const batch = (data as FeedbackRow[] | null) ?? [];
+          allRows.push(...batch);
+          if (batch.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
 
         const resolved = resolveFeedbackLoadResult({
-          data: (data as FeedbackRow[] | null) ?? null,
-          error
+          data: allRows,
+          error: null
         });
-
-        if (resolved.isFallbackData && error) {
-          console.error('Error loading community feedback:', error);
-        }
 
         setFeedbacks(resolved.feedbacks);
         setIsFallbackData(resolved.isFallbackData);
@@ -274,6 +302,7 @@ export function useFeedback() {
 
   // Securely toggle like status using a stored PostgreSQL RPC database function
   const toggleLike = async (id: string) => {
+    setLikeError(null);
     try {
       // Ensure visitor has the shared anonymous authentication session before calling RPC
       await getVisitorSession();
@@ -310,8 +339,9 @@ export function useFeedback() {
         )
       );
     } catch (error) {
-      // Log errors without interrupting user browsing experience
+      // Surface actionable failure to the UI without breaking browsing
       console.error('Secure like error:', error);
+      setLikeError('Unable to save your helpful vote right now. Please try again.');
     }
   };
 
@@ -351,6 +381,10 @@ export function useFeedback() {
     addFeedback,
     // Action to upvote/like a note
     toggleLike,
+    // Error details if voting fails
+    likeError,
+    // Action to clear vote error banner
+    clearLikeError,
     // Lookup dictionary of notes upvoted by the current user
     likedFeedbacks
   };

@@ -890,7 +890,140 @@ async function runTests() {
     assert.match(surveySrc, /optOutAndClear/, 'UsabilitySurvey must expose analytics opt-out action');
   }
 
-  console.log('All 14 CivicBridge UX Analytics test suites passed!');
+  // 15. Analytics failed batch recovery queue, exponential backoff, clientEventId deduplication, & opt-out recovery purge
+  {
+    const localMap = new Map<string, string>();
+    const sessionMap = new Map<string, string>();
+    const makeStorage = (store: Map<string, string>) => ({
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k)
+    });
+
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    const originalDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: makeStorage(localMap),
+      sessionStorage: makeStorage(sessionMap),
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {}
+    };
+    (globalThis as { document?: unknown }).document = {
+      visibilityState: 'visible',
+      readyState: 'complete',
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    try {
+      let clock = 12_000_000;
+      let shouldFail = true;
+      const delivered: UxAnalyticsEventRow[] = [];
+
+      const trackerA = new UxAnalyticsTracker({
+        now: () => clock,
+        isDisabled: () => isAnalyticsOptedOut(),
+        transport: {
+          async insertEvents(events) {
+            if (shouldFail) return { ok: false };
+            delivered.push(...events);
+            return { ok: true };
+          }
+        }
+      });
+      trackerA.setVisitorContextForTest({
+        visitorId: 'vis_rec',
+        sessionId: 'sess_rec',
+        isReturningVisitor: false
+      });
+
+      trackerA.trackClick({ label: 'Retry Click', targetType: 'ui', pagePath: '/resources' });
+      const firstAttempt = await trackerA.flush();
+      assert.equal(firstAttempt, 0, 'Failed insert leaves events queued for recovery');
+      assert.ok(
+        localMap.has('civicbridge_ux_analytics_recovery'),
+        'Failed batch must persist to localStorage recovery queue'
+      );
+
+      // Immediate flush with respectBackoff must wait during exponential backoff window (2000ms)
+      shouldFail = false;
+      clock += 500;
+      const blockedByBackoff = await trackerA.flush(false, { respectBackoff: true });
+      assert.equal(blockedByBackoff, 0, 'Respects exponential backoff cooldown');
+
+      // New tracker instance restores recovery queue from localStorage cleanly and delivers after reload
+      const trackerB = new UxAnalyticsTracker({
+        now: () => clock,
+        isDisabled: () => isAnalyticsOptedOut(),
+        transport: {
+          async insertEvents(events) {
+            if (shouldFail) return { ok: false };
+            delivered.push(...events);
+            return { ok: true };
+          }
+        }
+      });
+      trackerB.setVisitorContextForTest({
+        visitorId: 'vis_rec',
+        sessionId: 'sess_rec',
+        isReturningVisitor: false
+      });
+      trackerB.initBrowserSession('/resources');
+      const flushedAfterReload = await trackerB.flush();
+      assert.ok(flushedAfterReload >= 1, 'Restored recovery batch sent on reload');
+      assert.equal(
+        localMap.has('civicbridge_ux_analytics_recovery'),
+        false,
+        'Recovery queue cleared after successful delivery'
+      );
+      assert.ok(
+        delivered.some(
+          (row) => row.event_type === 'click' && row.metadata?.label === 'Retry Click'
+        ),
+        'Original failed click recovered cleanly'
+      );
+
+      // Duplicate rows sharing clientEventId (e.g., retry after uncertain network timeout) deduplicate in aggregator
+      const clickRow = delivered.find(
+        (row) => row.event_type === 'click' && row.metadata?.label === 'Retry Click'
+      )!;
+      const dedupedSummary = aggregateUxAnalytics([clickRow, { ...clickRow }]);
+      assert.equal(dedupedSummary.totalClicks, 1, 'Aggregator deduplicates identical clientEventId rows');
+
+      // Opt-out also wipes any persisted recovery queue immediately
+      shouldFail = true;
+      trackerB.trackClick({ label: 'Before OptOut', targetType: 'ui', pagePath: '/resources' });
+      await trackerB.flush();
+      assert.equal(localMap.has('civicbridge_ux_analytics_recovery'), true);
+      trackerB.optOutAndClear();
+      assert.equal(
+        localMap.has('civicbridge_ux_analytics_recovery'),
+        false,
+        'optOutAndClear must wipe persisted analytics recovery queue'
+      );
+      localMap.clear();
+      sessionMap.clear();
+    } finally {
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = originalWindow;
+      }
+      if (originalDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = originalDocument;
+      }
+    }
+  }
+
+  console.log('All 15 CivicBridge UX Analytics test suites passed!');
 }
 
 runTests().catch((err) => {
