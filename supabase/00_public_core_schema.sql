@@ -1,8 +1,8 @@
 -- ============================================================================
 -- CivicBridge Public Core Schema, Hardened RPCs & Row Level Security
 -- Safe & Idempotent: Creates and hardens public visitor stats, likes, and
--- community feedback tables without dropping existing data.
--- Execute BEFORE supabase/admin_schema.sql and supabase/ux_analytics_schema.sql.
+-- community feedback tables without deleting existing community records.
+-- Execute BEFORE supabase/admin_schema.sql.
 -- ============================================================================
 
 -- 1. Singleton Site Statistics Table (aggregate views and likes)
@@ -22,7 +22,19 @@ REVOKE ALL ON TABLE public.site_stats FROM PUBLIC, anon, authenticated;
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.site_stats FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.site_stats TO anon, authenticated;
 
-DROP POLICY IF EXISTS "Public can read aggregate site stats" ON public.site_stats;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'site_stats'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.site_stats', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Public can read aggregate site stats"
   ON public.site_stats
   FOR SELECT
@@ -40,7 +52,19 @@ REVOKE ALL ON TABLE public.site_visitors FROM PUBLIC, anon, authenticated;
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.site_visitors FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.site_visitors TO authenticated;
 
-DROP POLICY IF EXISTS "Visitors can read their own visitor record" ON public.site_visitors;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'site_visitors'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.site_visitors', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Visitors can read their own visitor record"
   ON public.site_visitors
   FOR SELECT
@@ -58,7 +82,19 @@ REVOKE ALL ON TABLE public.site_likes FROM PUBLIC, anon, authenticated;
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.site_likes FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.site_likes TO authenticated;
 
-DROP POLICY IF EXISTS "Visitors can read their own site like" ON public.site_likes;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'site_likes'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.site_likes', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Visitors can read their own site like"
   ON public.site_likes
   FOR SELECT
@@ -80,14 +116,57 @@ CREATE TABLE IF NOT EXISTS public.community_feedbacks (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Pre-migration audit & non-destructive remediation for community_feedbacks
 DO $$
+DECLARE
+  v_fixed_likes INTEGER := 0;
+  v_fixed_status INTEGER := 0;
+  v_invalid_rows INTEGER := 0;
+BEGIN
+  UPDATE public.community_feedbacks
+  SET likes_count = 0
+  WHERE likes_count IS NULL OR likes_count < 0;
+  GET DIAGNOSTICS v_fixed_likes = ROW_COUNT;
+
+  IF v_fixed_likes > 0 THEN
+    RAISE NOTICE 'Remediated % community_feedbacks row(s) with invalid likes_count (set to 0).', v_fixed_likes;
+  END IF;
+
+  UPDATE public.community_feedbacks
+  SET status = 'Received & Logged'
+  WHERE status IS NULL OR status NOT IN ('Received & Logged', 'Under Review', 'Verified & Applied');
+  GET DIAGNOSTICS v_fixed_status = ROW_COUNT;
+
+  IF v_fixed_status > 0 THEN
+    RAISE NOTICE 'Remediated % community_feedbacks row(s) with unrecognized status (set to Received & Logged).', v_fixed_status;
+  END IF;
+
+  SELECT COUNT(*) INTO v_invalid_rows
+  FROM public.community_feedbacks
+  WHERE char_length(btrim(COALESCE(user_name, ''))) NOT BETWEEN 1 AND 80
+     OR (resource_name IS NOT NULL AND char_length(btrim(resource_name)) > 160)
+     OR category IS NULL
+     OR category NOT IN ('Accuracy & Updates', 'Suggest New Resource', 'Website Accessibility', 'General Suggestion')
+     OR rating IS NULL
+     OR rating NOT IN ('Very Helpful', 'Helpful', 'Needs Improvement')
+     OR char_length(btrim(COALESCE(message, ''))) NOT BETWEEN 5 AND 500;
+
+  IF v_invalid_rows > 0 THEN
+    RAISE WARNING 'Found % pre-existing community_feedbacks row(s) requiring manual review before constraints can validate; no rows were deleted.', v_invalid_rows;
+  END IF;
+END $$;
+
+-- Add and validate feedback CHECK constraints without deleting existing data
+DO $$
+DECLARE
+  v_con RECORD;
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'community_feedbacks_user_name_len_chk'
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_user_name_len_chk
-      CHECK (char_length(btrim(user_name)) BETWEEN 1 AND 80);
+      CHECK (char_length(btrim(user_name)) BETWEEN 1 AND 80) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -95,7 +174,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_resource_name_len_chk
-      CHECK (resource_name IS NULL OR char_length(btrim(resource_name)) <= 160);
+      CHECK (resource_name IS NULL OR char_length(btrim(resource_name)) <= 160) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -103,7 +182,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_category_chk
-      CHECK (category IN ('Accuracy & Updates', 'Suggest New Resource', 'Website Accessibility', 'General Suggestion'));
+      CHECK (category IN ('Accuracy & Updates', 'Suggest New Resource', 'Website Accessibility', 'General Suggestion')) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -111,7 +190,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_rating_chk
-      CHECK (rating IN ('Very Helpful', 'Helpful', 'Needs Improvement'));
+      CHECK (rating IN ('Very Helpful', 'Helpful', 'Needs Improvement')) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -119,7 +198,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_message_len_chk
-      CHECK (char_length(btrim(message)) BETWEEN 5 AND 500);
+      CHECK (char_length(btrim(message)) BETWEEN 5 AND 500) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -127,7 +206,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_status_chk
-      CHECK (status IN ('Received & Logged', 'Under Review', 'Verified & Applied'));
+      CHECK (status IN ('Received & Logged', 'Under Review', 'Verified & Applied')) NOT VALID;
   END IF;
 
   IF NOT EXISTS (
@@ -135,8 +214,22 @@ BEGIN
   ) THEN
     ALTER TABLE public.community_feedbacks
       ADD CONSTRAINT community_feedbacks_likes_count_chk
-      CHECK (likes_count >= 0);
+      CHECK (likes_count >= 0) NOT VALID;
   END IF;
+
+  FOR v_con IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.community_feedbacks'::regclass
+      AND contype = 'c'
+      AND NOT convalidated
+  LOOP
+    BEGIN
+      EXECUTE format('ALTER TABLE public.community_feedbacks VALIDATE CONSTRAINT %I', v_con.conname);
+    EXCEPTION WHEN check_violation THEN
+      RAISE WARNING 'Constraint public.community_feedbacks.% remains NOT VALID due to existing rows needing review.', v_con.conname;
+    END;
+  END LOOP;
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_community_feedbacks_created_at
@@ -148,14 +241,26 @@ REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.community_feedbacks FROM PU
 GRANT SELECT, INSERT ON TABLE public.community_feedbacks TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_feedbacks TO authenticated;
 
-DROP POLICY IF EXISTS "Public can read community feedback" ON public.community_feedbacks;
+-- Drop every existing policy on community_feedbacks to remove obsolete permissive OR policies
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'community_feedbacks'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.community_feedbacks', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Public can read community feedback"
   ON public.community_feedbacks
   FOR SELECT
   TO anon, authenticated
   USING (true);
 
-DROP POLICY IF EXISTS "Public can insert safe community feedback" ON public.community_feedbacks;
 CREATE POLICY "Public can insert safe community feedback"
   ON public.community_feedbacks
   FOR INSERT
@@ -169,7 +274,52 @@ CREATE POLICY "Public can insert safe community feedback"
     AND likes_count = 0
   );
 
--- Guard trigger blocking PII and flood submissions on public feedback inserts
+-- Preserve admin moderation policies if this script is re-run after admin_schema.sql
+DO $$
+BEGIN
+  IF to_regprocedure('public.is_admin()') IS NOT NULL THEN
+    CREATE POLICY "Admins can update community feedback status"
+      ON public.community_feedbacks
+      FOR UPDATE
+      TO authenticated
+      USING (public.is_admin())
+      WITH CHECK (public.is_admin());
+
+    CREATE POLICY "Admins can delete community feedback"
+      ON public.community_feedbacks
+      FOR DELETE
+      TO authenticated
+      USING (public.is_admin());
+  END IF;
+END $$;
+
+-- 5. Internal Ephemeral Rate-Limit Buckets (zero public/authenticated access)
+-- Stores only hashed visitor/IP bucket keys so raw IPs are never persisted.
+CREATE TABLE IF NOT EXISTS public.community_feedback_rate_limits (
+  bucket_key TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  request_count INTEGER NOT NULL DEFAULT 1 CHECK (request_count >= 1),
+  PRIMARY KEY (bucket_key, window_start)
+);
+
+ALTER TABLE public.community_feedback_rate_limits ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.community_feedback_rate_limits FROM PUBLIC, anon, authenticated;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.community_feedback_rate_limits FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'community_feedback_rate_limits'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.community_feedback_rate_limits', pol.policyname);
+  END LOOP;
+END $$;
+
+-- Guard trigger blocking PII and applying scoped, concurrency-safe rate limiting on feedback inserts
 CREATE OR REPLACE FUNCTION public.guard_community_feedback_insert()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -178,8 +328,16 @@ SET search_path = public
 AS $$
 DECLARE
   combined_text TEXT;
-  recent_count INTEGER;
+  normalized_text TEXT;
   is_privileged_admin BOOLEAN := false;
+  v_uid UUID := auth.uid();
+  v_headers JSONB := NULL;
+  v_client_ip TEXT := NULL;
+  v_bucket TEXT;
+  v_bucket_limit INTEGER := 5;
+  v_window TIMESTAMPTZ;
+  v_bucket_count INTEGER := 0;
+  v_global_count INTEGER := 0;
 BEGIN
   -- Check whether the caller is an active authenticated admin (safe even before admin_schema.sql runs)
   IF to_regprocedure('public.is_admin()') IS NOT NULL THEN
@@ -190,21 +348,76 @@ BEGIN
     NEW.status := 'Received & Logged';
     NEW.likes_count := 0;
 
-    SELECT COUNT(*) INTO recent_count
-    FROM public.community_feedbacks
-    WHERE created_at >= now() - interval '1 minute';
+    v_window := date_trunc('minute', now());
 
-    IF recent_count >= 12 THEN
-      RAISE EXCEPTION 'Feedback submission rate limit exceeded. Please try again shortly.';
+    -- Scope by authenticated/anonymous visitor UUID first, then hashed client IP header
+    IF v_uid IS NOT NULL THEN
+      v_bucket := 'uid:' || encode(sha256(convert_to(v_uid::text, 'UTF8')), 'hex');
+      v_bucket_limit := 5;
+    ELSE
+      BEGIN
+        v_headers := NULLIF(current_setting('request.headers', true), '')::jsonb;
+      EXCEPTION WHEN others THEN
+        v_headers := NULL;
+      END;
+
+      IF v_headers IS NOT NULL THEN
+        v_client_ip := COALESCE(
+          NULLIF(btrim(v_headers->>'cf-connecting-ip'), ''),
+          NULLIF(btrim(split_part(COALESCE(v_headers->>'x-forwarded-for', ''), ',', 1)), ''),
+          NULLIF(btrim(v_headers->>'x-real-ip'), '')
+        );
+      END IF;
+
+      IF v_client_ip IS NOT NULL THEN
+        v_bucket := 'ip:' || encode(sha256(convert_to(v_client_ip, 'UTF8')), 'hex');
+        v_bucket_limit := 5;
+      ELSE
+        v_bucket := 'anon-no-header';
+        v_bucket_limit := 12;
+      END IF;
+    END IF;
+
+    -- Serialize concurrent requests for the same caller bucket and prune expired ephemeral windows
+    PERFORM pg_advisory_xact_lock(hashtext('feedback_rl:' || v_bucket));
+
+    DELETE FROM public.community_feedback_rate_limits
+    WHERE window_start < v_window - interval '15 minutes';
+
+    INSERT INTO public.community_feedback_rate_limits (bucket_key, window_start, request_count)
+    VALUES (v_bucket, v_window, 1)
+    ON CONFLICT (bucket_key, window_start)
+    DO UPDATE SET request_count = public.community_feedback_rate_limits.request_count + 1
+    RETURNING request_count INTO v_bucket_count;
+
+    IF v_bucket_count > v_bucket_limit THEN
+      RAISE EXCEPTION 'Feedback submission rate limit exceeded. Please wait a minute and try again.';
+    END IF;
+
+    -- High global flood circuit breaker so one caller bucket cannot starve normal residents
+    INSERT INTO public.community_feedback_rate_limits (bucket_key, window_start, request_count)
+    VALUES ('__global_flood__', v_window, 1)
+    ON CONFLICT (bucket_key, window_start)
+    DO UPDATE SET request_count = public.community_feedback_rate_limits.request_count + 1
+    RETURNING request_count INTO v_global_count;
+
+    IF v_global_count > 120 THEN
+      RAISE EXCEPTION 'Feedback service is temporarily busy. Please try again shortly.';
     END IF;
   END IF;
 
   combined_text := COALESCE(NEW.user_name, '') || ' ' || COALESCE(NEW.resource_name, '') || ' ' || COALESCE(NEW.message, '');
+  normalized_text := replace(replace(replace(replace(replace(replace(
+    lower(combined_text),
+    '%40', '@'), '%2b', '+'), '%20', ' '), '%2d', '-'), '%2e', '.'), '\u0040', '@');
 
   IF combined_text ~* '[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}'
+     OR normalized_text ~ '[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}'
      OR combined_text ~ '(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}'
-     OR combined_text ~ '\y\d{3}[-\s]?\d{2}[-\s]?\d{4}\y'
+     OR normalized_text ~ '(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}'
+     OR combined_text ~ '(^|[^0-9A-Za-z])\d{3}[-\s]?\d{2}[-\s]?\d{4}([^0-9A-Za-z]|$)'
      OR combined_text ~* '\yBearer\s+[A-Za-z0-9._~+/=-]{10,}'
+     OR normalized_text ~ '\ybearer\s+[a-z0-9._~+/=-]{10,}'
      OR combined_text ~ '\yeyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\y' THEN
     RAISE EXCEPTION 'Personal contact details, IDs, or tokens are not permitted on public community notes.';
   END IF;
@@ -221,7 +434,7 @@ CREATE TRIGGER trg_guard_community_feedback_insert
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_community_feedback_insert();
 
--- 5. Community Feedback Upvotes Table (1 row per (feedback_id, visitor))
+-- 6. Community Feedback Upvotes Table (1 row per (feedback_id, visitor))
 CREATE TABLE IF NOT EXISTS public.community_feedback_likes (
   feedback_id TEXT NOT NULL REFERENCES public.community_feedbacks(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -234,14 +447,26 @@ REVOKE ALL ON TABLE public.community_feedback_likes FROM PUBLIC, anon, authentic
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.community_feedback_likes FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.community_feedback_likes TO authenticated;
 
-DROP POLICY IF EXISTS "Visitors can read their own feedback likes" ON public.community_feedback_likes;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'community_feedback_likes'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.community_feedback_likes', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Visitors can read their own feedback likes"
   ON public.community_feedback_likes
   FOR SELECT
   TO authenticated
   USING (auth.uid() = user_id);
 
--- 6. Hardened Atomic SECURITY DEFINER RPCs (fixed search_path = public, auth.uid() validated)
+-- 7. Hardened Atomic SECURITY DEFINER RPCs (fixed search_path = public, auth.uid() validated)
 CREATE OR REPLACE FUNCTION public.register_site_view()
 RETURNS TABLE (
   unique_views BIGINT,
@@ -396,7 +621,7 @@ $$;
 REVOKE ALL ON FUNCTION public.toggle_feedback_like(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.toggle_feedback_like(TEXT) TO authenticated;
 
--- 7. Enable Realtime broadcast for live public view/like counters and feedback board
+-- 8. Enable Realtime broadcast for live public view/like counters and feedback board
 DO $$
 BEGIN
   IF NOT EXISTS (

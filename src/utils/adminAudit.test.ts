@@ -164,9 +164,46 @@ async function runTests() {
         isVerified: true,
         verificationDate: 'Verified Dec 16, 2026',
         verificationSource: '',
-        sourceUrl: ''
+        sourceUrl: 'https://organizer.example.org'
       }),
       'Verified event requires Verification Source'
+    );
+    assert.ok(
+      validateVerifiedEventMetadata({
+        isVerified: true,
+        verificationDate: 'Verified Dec 16, 2026',
+        verificationSource: 'Organizer Confirmation',
+        sourceUrl: ''
+      }),
+      'Verified event requires non-empty Verification Source URL'
+    );
+    assert.ok(
+      validateVerifiedEventMetadata({
+        isVerified: true,
+        verificationDate: 'Verified Dec 16, 2026',
+        verificationSource: 'Organizer Confirmation',
+        sourceUrl: '   '
+      }),
+      'Verified event rejects whitespace-only Verification Source URL'
+    );
+    assert.ok(
+      validateVerifiedEventMetadata({
+        isVerified: true,
+        verificationDate: 'Verified Dec 16, 2026',
+        verificationSource: 'Organizer Confirmation',
+        sourceUrl: 'javascript:alert(1)'
+      }),
+      'Verified event rejects unsafe javascript: sourceUrl'
+    );
+    assert.equal(
+      validateVerifiedEventMetadata({
+        isVerified: true,
+        verificationDate: 'Verified Dec 16, 2026',
+        verificationSource: 'Organizer Confirmation',
+        sourceUrl: 'https://organizer.example.org/events/fall-fair'
+      }),
+      null,
+      'Verified event with date, source, and valid HTTP(S) sourceUrl passes'
     );
     assert.ok(
       validateVerifiedEventMetadata({
@@ -341,7 +378,174 @@ async function runTests() {
     assert.doesNotMatch(adminSql, /pg_temp/i, 'No unsafe pg_temp search paths');
   }
 
-  console.log('All 6 adminAudit verification suites passed!');
+  // 7. Comprehensive SQL security review regression suite (all 8 remediation areas)
+  {
+    const coreSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/00_public_core_schema.sql'), 'utf8');
+    const adminSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/admin_schema.sql'), 'utf8');
+    const uxSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/ux_analytics_schema.sql'), 'utf8');
+    const fbSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/feedback_deletion_tracking.sql'), 'utf8');
+    const baseSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/baseline_deletion_tracking.sql'), 'utf8');
+    const verifySql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/verify_security_and_rls.sql'), 'utf8');
+    const readmeMd = fs.readFileSync(path.resolve(process.cwd(), 'supabase/README.md'), 'utf8');
+    const eventFormSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/admin/events/EventForm.tsx'),
+      'utf8'
+    );
+
+    // 7a. Resource & event verification constraints explicitly reject NULL/empty source_url (3-valued logic safe)
+    const resVerBlock = adminSql.match(
+      /ADD CONSTRAINT community_resources_verification_integrity_chk[\s\S]*?NOT VALID;/i
+    )?.[0] ?? '';
+    const evtVerBlock = adminSql.match(
+      /ADD CONSTRAINT community_events_verification_integrity_chk[\s\S]*?NOT VALID;/i
+    )?.[0] ?? '';
+    assert.match(resVerBlock, /NULLIF\(btrim\(source_url\), ''\) IS NOT NULL/i, 'Resources must reject NULL/empty source_url');
+    assert.match(resVerBlock, /source_url ~\* '\^https\?:\/\//i, 'Resources must require HTTP(S) source_url');
+    assert.match(evtVerBlock, /NULLIF\(btrim\(source_url\), ''\) IS NOT NULL/i, 'Events must reject NULL/empty source_url');
+    assert.match(evtVerBlock, /source_url ~\* '\^https\?:\/\//i, 'Events must require HTTP(S) source_url');
+    assert.doesNotMatch(
+      evtVerBlock,
+      /source_url IS NULL OR btrim\(source_url\) = ''/i,
+      'Verified events must no longer allow NULL or empty source_url'
+    );
+    assert.match(
+      eventFormSrc,
+      /id="evt-source-url"[\s\S]*required=\{isVerified\}/,
+      'EventForm must require sourceUrl input when verified'
+    );
+
+    // 7b. Dynamic RLS policy consolidation across all 5 migration scripts (removes obsolete OR policies)
+    for (const [label, sql] of [
+      ['00_public_core_schema.sql', coreSql],
+      ['admin_schema.sql', adminSql],
+      ['ux_analytics_schema.sql', uxSql],
+      ['baseline_deletion_tracking.sql', baseSql],
+      ['feedback_deletion_tracking.sql', fbSql]
+    ] as const) {
+      assert.match(sql, /FROM pg_policies[\s\S]*DROP POLICY IF EXISTS %I ON public\.%I|FROM pg_policies[\s\S]*DROP POLICY IF EXISTS %I ON public\./i, `${label} drops all obsolete policies via pg_policies loop`);
+    }
+    // Verify admin_schema.sql recreates all 4 community_feedbacks policies after dropping obsolete ones
+    for (const policyName of [
+      'Public can read community feedback',
+      'Public can insert safe community feedback',
+      'Admins can update community feedback status',
+      'Admins can delete community feedback'
+    ]) {
+      assert.ok(adminSql.includes(`CREATE POLICY "${policyName}"`), `admin_schema.sql recreates "${policyName}"`);
+    }
+    // Confirm 00_public_core_schema.sql preserves admin feedback policies if re-run later
+    assert.match(coreSql, /to_regprocedure\('public\.is_admin\(\)'\) IS NOT NULL[\s\S]*Admins can update community feedback status/i);
+
+    // 7c. Analytics privacy validation across ALL user-controlled fields (client IDs + bypass simulation)
+    for (const [label, sql] of [
+      ['admin_schema.sql', adminSql],
+      ['ux_analytics_schema.sql', uxSql]
+    ] as const) {
+      assert.match(sql, /analytics_events_visitor_id_fmt/, `${label} enforces visitor_id format constraint`);
+      assert.match(sql, /analytics_events_session_id_fmt/, `${label} enforces session_id format constraint`);
+      assert.match(sql, /analytics_events_page_path_fmt/, `${label} enforces page_path format constraint`);
+      assert.match(sql, /analytics_events_resource_id_fmt/, `${label} enforces resource_id format constraint`);
+      assert.match(sql, /analytics_events_event_id_fmt/, `${label} enforces event_id format constraint`);
+      assert.match(sql, /COALESCE\(NEW\.visitor_id, ''\)/, `${label} trigger inspects visitor_id`);
+      assert.match(sql, /COALESCE\(NEW\.session_id, ''\)/, `${label} trigger inspects session_id`);
+      assert.match(sql, /COALESCE\(NEW\.resource_id, ''\)/, `${label} trigger inspects resource_id`);
+      assert.match(sql, /COALESCE\(NEW\.event_id, ''\)/, `${label} trigger inspects event_id`);
+      assert.match(sql, /'%40', '@'/i, `${label} trigger normalizes URL-encoded @ bypass attempts`);
+      assert.match(sql, /'\\u0040', '@'/i, `${label} trigger normalizes Unicode-escaped @ bypass attempts`);
+      assert.match(sql, /Restricted PII key names are prohibited/i, `${label} trigger blocks PII metadata keys`);
+      assert.match(sql, /pg_advisory_xact_lock\(hashtext\('analytics_rl:'/, `${label} serializes concurrent analytics rate limits`);
+    }
+
+    // Mirror exact SQL CHECK & trigger regexes to verify legitimate values pass and bypass attempts fail
+    const visSessRe = /^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$/;
+    const slugRe = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+    const pathRe = /^\/[A-Za-z0-9/_-]{0,159}$/;
+    const idPiiRe = /(\+?1[-._\s]?)?\(?\d{3}\)?[-._\s]\d{3}[-._\s]\d{4}|(^|[^0-9A-Za-z])\d{3}[-._\s]\d{2}[-._\s]\d{4}([^0-9A-Za-z]|$)|(^|[^0-9A-Za-z])\d{9,11}([^0-9A-Za-z]|$)|eyJ[A-Za-z0-9_-]{8,}|(bearer[_-]|sk_[a-z0-9]{12,}|sb_secret_|api[_-]?key)/i;
+    const payloadPiiRe = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}|(^|[^0-9A-Za-z])\d{3}[-\s]?\d{2}[-\s]?\d{4}([^0-9A-Za-z]|$)|\bBearer\s+[A-Za-z0-9._~+/=-]{10,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/i;
+
+    // Legitimate CivicBridge identifiers & paths must pass
+    for (const id of ['vis_550e8400-e29b-41d4-a716-446655440000', 'sess_m5x9k1_ab12cd34', 'vis_a', 'sess_test_1']) {
+      assert.ok(visSessRe.test(id) && !idPiiRe.test(id), `Legitimate visitor/session ID accepted: ${id}`);
+    }
+    for (const id of ['food-1', 'workforce-1', 'evt-1', 'res-food-1', 'the-place']) {
+      assert.ok(slugRe.test(id) && !idPiiRe.test(id), `Legitimate resource/event ID accepted: ${id}`);
+    }
+    for (const p of ['/', '/resources', '/events', '/feedback', '/admin']) {
+      assert.ok(pathRe.test(p), `Legitimate page path accepted: ${p}`);
+    }
+
+    // Direct API bypass payloads across visitor_id, session_id, resource_id, event_id, page_path, metadata must be blocked
+    const bypassIds = [
+      'alice@example.com',
+      'alice%40example.com',
+      'vis_404-555-1234',
+      'vis_404_555_1234',
+      'vis_4045551234',
+      'sess_123-45-6789',
+      'sess_123456789',
+      'eyJhbGciOiJIUzI1NiJ9',
+      'Bearer_abcdefghijkl',
+      'sb_secret_1234567890'
+    ];
+    for (const bad of bypassIds) {
+      const allowed = visSessRe.test(bad) && !idPiiRe.test(bad);
+      assert.equal(allowed, false, `Analytics ID bypass must be rejected: ${bad}`);
+    }
+    assert.equal(pathRe.test('/resources?email=alice@example.com'), false, 'Email query string in page_path rejected');
+    assert.equal(pathRe.test('/users/alice%40example.com'), false, 'Encoded email in page_path rejected');
+    const encodedPayload = '{"note":"alice%40example.com"}'
+      .toLowerCase()
+      .replaceAll('%40', '@');
+    assert.equal(payloadPiiRe.test(encodedPayload), true, 'URL-encoded email in metadata caught after normalization');
+    const unicodePayload = '{"note":"alice\\u0040example.com"}'
+      .toLowerCase()
+      .replaceAll('\\u0040', '@');
+    assert.equal(payloadPiiRe.test(unicodePayload), true, 'Unicode-escaped email in metadata caught after normalization');
+
+    // 7d. Scoped, concurrency-safe feedback rate limiting (no global 12/min DoS cap on community_feedbacks)
+    assert.match(coreSql, /CREATE TABLE IF NOT EXISTS public\.community_feedback_rate_limits/i);
+    assert.match(coreSql, /ALTER TABLE public\.community_feedback_rate_limits ENABLE ROW LEVEL SECURITY/i);
+    assert.match(coreSql, /REVOKE ALL ON TABLE public\.community_feedback_rate_limits FROM PUBLIC, anon, authenticated/i);
+    assert.match(coreSql, /pg_advisory_xact_lock\(hashtext\('feedback_rl:'/, 'Feedback rate limiter uses advisory transaction locks');
+    assert.match(coreSql, /sha256\(convert_to\(/i, 'Feedback rate limiter hashes visitor/IP keys with SHA-256');
+    assert.doesNotMatch(coreSql, /recent_count >= 12/i, 'Old global 12/min feedback cap must be removed');
+
+    // 7e. Non-destructive migrations & VALIDATE CONSTRAINT coverage
+    for (const [label, sql] of [
+      ['00_public_core_schema.sql', coreSql],
+      ['admin_schema.sql', adminSql],
+      ['ux_analytics_schema.sql', uxSql]
+    ] as const) {
+      assert.doesNotMatch(
+        sql,
+        /DELETE FROM public\.(community_resources|community_events|community_feedbacks|analytics_events|admin_users|admin_notes|admin_activity_logs)/i,
+        `${label} must never delete existing community, analytics, or admin records`
+      );
+      assert.match(sql, /VALIDATE CONSTRAINT/i, `${label} validates CHECK constraints after remediation`);
+    }
+    assert.match(adminSql, /Downgraded % unverifiable community_resources row\(s\)/i);
+    assert.match(adminSql, /Downgraded % unverifiable community_events row\(s\)/i);
+    assert.match(adminSql, /Remaining NOT VALID CHECK constraints requiring review/i);
+
+    // 7f. Read-only PASS/FAIL verification script checks
+    assert.doesNotMatch(verifySql, /\b(INSERT INTO|UPDATE public\.|DELETE FROM|ALTER TABLE|DROP TABLE|DROP POLICY|CREATE TABLE|CREATE POLICY)\b/i, 'verify_security_and_rls.sql must remain strictly read-only');
+    assert.match(verifySql, /'PASS'/, 'verify_security_and_rls.sql emits explicit PASS rows');
+    assert.match(verifySql, /'FAIL'/, 'verify_security_and_rls.sql emits explicit FAIL rows');
+    assert.match(verifySql, /unexpected_permissive_policy/, 'verify_security_and_rls.sql detects unexpected permissive policies');
+    assert.match(verifySql, /NOT con\.convalidated/i, 'verify_security_and_rls.sql flags unvalidated CHECK constraints');
+    assert.match(verifySql, /NULLIF\(btrim\(source_url\)/i, 'verify_security_and_rls.sql confirms NULL/empty source_url rejection');
+    assert.match(verifySql, /community_feedback_rate_limits/, 'verify_security_and_rls.sql audits internal rate-limit table');
+    assert.match(verifySql, /supabase_realtime/, 'verify_security_and_rls.sql verifies Realtime publication');
+    assert.match(verifySql, /data_integrity/, 'verify_security_and_rls.sql checks live row verification & analytics hygiene');
+
+    // 7g. Simplified README classifies Required, Optional / Standalone, and Legacy clearly
+    assert.match(readmeMd, /\*\*Required\*\*/);
+    assert.match(readmeMd, /\*\*Optional \/ Standalone\*\*/);
+    assert.match(readmeMd, /\*\*Legacy\*\*/);
+    assert.match(readmeMd, /not verified/i, 'README clarifies live Supabase security is not verified until executed');
+  }
+
+  console.log('All 7 adminAudit & SQL security verification suites passed!');
 }
 
 runTests().catch((err) => {

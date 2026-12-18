@@ -155,7 +155,7 @@ export function validateVerifiedResourceMetadata(state: {
   return null;
 }
 
-// Enforce non-empty source + date + safe optional http(s) sourceUrl for verified events
+// Enforce non-empty source + date + valid http(s) sourceUrl for verified events (matching resources)
 export function validateVerifiedEventMetadata(state: {
   isVerified?: boolean;
   verificationDate?: string;
@@ -166,11 +166,10 @@ export function validateVerifiedEventMetadata(state: {
   const source = (state.verificationSource ?? '').trim();
   const url = (state.sourceUrl ?? '').trim();
 
-  if (url && !isSafeHttpUrl(url)) {
-    return 'Verification Source URL must begin with http:// or https://.';
-  }
-
   if (!state.isVerified) {
+    if (url && !isSafeHttpUrl(url)) {
+      return 'Verification Source URL must begin with http:// or https://.';
+    }
     return null;
   }
 
@@ -179,6 +178,9 @@ export function validateVerifiedEventMetadata(state: {
   }
   if (!source) {
     return 'Verified events require a Verification Source confirming organizer details.';
+  }
+  if (!url || !isSafeHttpUrl(url, { required: true })) {
+    return 'Verified events require a valid public Verification Source URL beginning with http:// or https://.';
   }
   return null;
 }

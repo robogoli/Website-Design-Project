@@ -259,6 +259,14 @@ export function useFeedback() {
       likesCount: 0
     };
 
+    // Best-effort anonymous visitor session so server-side rate limiting can scope per visitor UUID
+    // Falls back gracefully to hashed request IP bucket if anonymous auth is unavailable
+    try {
+      await getVisitorSession();
+    } catch {
+      // Proceed without blocking public feedback submissions
+    }
+
     // Insert the record into the Supabase PostgreSQL database
     const { error } = await supabase
       .from('community_feedbacks')

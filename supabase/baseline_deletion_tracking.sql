@@ -1,8 +1,9 @@
 -- ============================================================================
--- CivicBridge Baseline Deletion Tombstone Tracking Migration
+-- CivicBridge Baseline Deletion Tombstone Tracking Migration (Optional Standalone)
 -- Safe & Idempotent: Tracks intentionally deleted baseline IDs for feedback,
--- community resources, and community events so non-overwriting baseline imports
--- never silently recreate administrator-deleted baseline entries.
+-- community resources, and community events.
+-- Note: Already included in supabase/admin_schema.sql; run this standalone only
+-- if updating tombstone tables after admin_schema.sql was previously applied.
 -- Prerequisite: Run supabase/admin_schema.sql first so public.is_admin() exists.
 -- ============================================================================
 
@@ -18,7 +19,19 @@ REVOKE ALL ON TABLE public.deleted_baseline_feedbacks FROM PUBLIC, anon, authent
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_feedbacks FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.deleted_baseline_feedbacks TO authenticated;
 
-DROP POLICY IF EXISTS "Admins can manage deleted baseline feedback tracking" ON public.deleted_baseline_feedbacks;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'deleted_baseline_feedbacks'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.deleted_baseline_feedbacks', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Admins can manage deleted baseline feedback tracking"
   ON public.deleted_baseline_feedbacks
   FOR ALL
@@ -38,7 +51,19 @@ REVOKE ALL ON TABLE public.deleted_baseline_resources FROM PUBLIC, anon, authent
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_resources FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.deleted_baseline_resources TO authenticated;
 
-DROP POLICY IF EXISTS "Admins can manage deleted baseline resource tracking" ON public.deleted_baseline_resources;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'deleted_baseline_resources'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.deleted_baseline_resources', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Admins can manage deleted baseline resource tracking"
   ON public.deleted_baseline_resources
   FOR ALL
@@ -58,7 +83,19 @@ REVOKE ALL ON TABLE public.deleted_baseline_events FROM PUBLIC, anon, authentica
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.deleted_baseline_events FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON TABLE public.deleted_baseline_events TO authenticated;
 
-DROP POLICY IF EXISTS "Admins can manage deleted baseline event tracking" ON public.deleted_baseline_events;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'deleted_baseline_events'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.deleted_baseline_events', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Admins can manage deleted baseline event tracking"
   ON public.deleted_baseline_events
   FOR ALL

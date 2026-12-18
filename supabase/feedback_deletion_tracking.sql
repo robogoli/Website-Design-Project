@@ -1,8 +1,7 @@
 -- ============================================================================
--- CivicBridge Baseline Feedback Deletion Tracking Migration
--- Safe & Idempotent: Tracks deleted baseline feedback IDs so intentional
--- baseline feedback imports never re-insert previously deleted records.
--- Run this script once in your Supabase SQL Editor.
+-- CivicBridge Baseline Feedback Deletion Tracking Migration (LEGACY)
+-- Superseded by supabase/admin_schema.sql and supabase/baseline_deletion_tracking.sql.
+-- Retained for backward compatibility; do not re-run if using admin_schema.sql.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS public.deleted_baseline_feedbacks (
@@ -23,7 +22,19 @@ GRANT SELECT, INSERT, DELETE
 ON TABLE public.deleted_baseline_feedbacks
 TO authenticated;
 
-DROP POLICY IF EXISTS "Admins can manage deleted baseline feedback tracking" ON public.deleted_baseline_feedbacks;
+DO $$
+DECLARE
+  pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'deleted_baseline_feedbacks'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.deleted_baseline_feedbacks', pol.policyname);
+  END LOOP;
+END $$;
+
 CREATE POLICY "Admins can manage deleted baseline feedback tracking"
   ON public.deleted_baseline_feedbacks
   FOR ALL

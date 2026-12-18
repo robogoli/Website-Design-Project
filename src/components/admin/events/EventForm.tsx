@@ -438,15 +438,16 @@ export const EventForm: React.FC<EventFormProps> = ({
 
             <div className="sm:col-span-2 space-y-1">
               <label htmlFor="evt-source-url" className="font-semibold text-stone-800 block">
-                Public Verification Source URL
+                Public Verification Source URL {isVerified ? '*' : ''}
               </label>
               <input
                 id="evt-source-url"
                 type="url"
                 disabled={!isVerified}
+                required={isVerified}
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
-                placeholder="https://..."
+                placeholder="https://official-organizer.org/events"
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
             </div>
