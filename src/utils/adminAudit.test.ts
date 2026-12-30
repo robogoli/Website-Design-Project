@@ -527,16 +527,47 @@ async function runTests() {
     assert.match(adminSql, /Downgraded % unverifiable community_events row\(s\)/i);
     assert.match(adminSql, /Remaining NOT VALID CHECK constraints requiring review/i);
 
-    // 7f. Read-only PASS/FAIL verification script checks
+    // 7f. Read-only PASS/FAIL verification script with exact RLS policy definition checks
     assert.doesNotMatch(verifySql, /\b(INSERT INTO|UPDATE public\.|DELETE FROM|ALTER TABLE|DROP TABLE|DROP POLICY|CREATE TABLE|CREATE POLICY)\b/i, 'verify_security_and_rls.sql must remain strictly read-only');
     assert.match(verifySql, /'PASS'/, 'verify_security_and_rls.sql emits explicit PASS rows');
     assert.match(verifySql, /'FAIL'/, 'verify_security_and_rls.sql emits explicit FAIL rows');
+    assert.match(verifySql, /'overall_status'/, 'verify_security_and_rls.sql emits a final overall_status summary row');
+    assert.match(verifySql, /expected_policy_definition/, 'verify_security_and_rls.sql verifies full expected policy definitions');
+    assert.match(verifySql, /FROM pg_policy pol/i, 'verify_security_and_rls.sql inspects pg_policy system catalog directly');
+    assert.match(verifySql, /LEFT JOIN pg_policies vp/i, 'verify_security_and_rls.sql cross-checks pg_policies view');
+    assert.match(verifySql, /pol\.polpermissive/, 'verify_security_and_rls.sql checks permissive vs restrictive mode');
+    assert.match(verifySql, /pol\.polroles/, 'verify_security_and_rls.sql checks applicable database roles');
+    assert.match(verifySql, /pol\.polcmd/, 'verify_security_and_rls.sql checks policy command');
+    assert.match(verifySql, /pg_get_expr\(pol\.polqual,\s*pol\.polrelid\)/i, 'verify_security_and_rls.sql checks actual USING expression');
+    assert.match(verifySql, /pg_get_expr\(pol\.polwithcheck,\s*pol\.polrelid\)/i, 'verify_security_and_rls.sql checks actual WITH CHECK expression');
+    assert.match(verifySql, /command mismatch/, 'Reports exact command mismatches');
+    assert.match(verifySql, /roles mismatch/, 'Reports exact roles mismatches');
+    assert.match(verifySql, /mode mismatch/, 'Reports exact permissive/restrictive mode mismatches');
+    assert.match(verifySql, /USING mismatch/, 'Reports exact USING expression mismatches');
+    assert.match(verifySql, /WITH CHECK mismatch/, 'Reports exact WITH CHECK expression mismatches');
     assert.match(verifySql, /unexpected_permissive_policy/, 'verify_security_and_rls.sql detects unexpected permissive policies');
+    assert.match(verifySql, /unexpected_restrictive_policy/, 'verify_security_and_rls.sql detects unexpected restrictive policies');
+    assert.match(verifySql, /t\.tgenabled::text/, 'Casts pg_trigger.tgenabled ("char") to text for PostgreSQL compatibility');
     assert.match(verifySql, /NOT con\.convalidated/i, 'verify_security_and_rls.sql flags unvalidated CHECK constraints');
     assert.match(verifySql, /NULLIF\(btrim\(source_url\)/i, 'verify_security_and_rls.sql confirms NULL/empty source_url rejection');
     assert.match(verifySql, /community_feedback_rate_limits/, 'verify_security_and_rls.sql audits internal rate-limit table');
     assert.match(verifySql, /supabase_realtime/, 'verify_security_and_rls.sql verifies Realtime publication');
     assert.match(verifySql, /data_integrity/, 'verify_security_and_rls.sql checks live row verification & analytics hygiene');
+
+    // Verify every CREATE POLICY across all 5 migration files is explicitly listed in verify_security_and_rls.sql expected_policies
+    const migrationPolicyNames = new Set<string>();
+    for (const sql of [coreSql, adminSql, uxSql, baseSql, fbSql]) {
+      for (const m of sql.matchAll(/CREATE POLICY "([^"]+)"/g)) {
+        migrationPolicyNames.add(m[1]);
+      }
+    }
+    assert.equal(migrationPolicyNames.size, 28, 'All 5 migrations should define the exact 28 expected CivicBridge policies');
+    for (const polName of migrationPolicyNames) {
+      assert.ok(
+        verifySql.includes(`'${polName}'`),
+        `verify_security_and_rls.sql must include expected definition for policy "${polName}"`
+      );
+    }
 
     // 7g. Simplified README classifies Required, Optional / Standalone, and Legacy clearly
     assert.match(readmeMd, /\*\*Required\*\*/);
