@@ -6,6 +6,7 @@ import path from 'node:path';
 import { computeBaselineImportPlan } from './baselineSync';
 import {
   clearVerificationMetadata,
+  isSafeHttpUrl,
   validateVerifiedEventMetadata,
   validateVerifiedResourceMetadata
 } from './verification';
@@ -19,7 +20,10 @@ import {
   fetchAdminResources,
   fetchPublishedEvents,
   fetchPublishedResources,
-  importBaselineResources
+  importBaselineEvents,
+  importBaselineResources,
+  mapEventRow,
+  upsertAdminEvent
 } from './adminApi';
 import { checkAdminAccess } from './isAdmin';
 import { supabase } from './supabase';
@@ -576,7 +580,163 @@ async function runTests() {
     assert.match(readmeMd, /not verified/i, 'README clarifies live Supabase security is not verified until executed');
   }
 
-  console.log('All 7 adminAudit & SQL security verification suites passed!');
+  // 8. Standalone community_events.source_url additive migration, validation, & preservation guarantees
+  {
+    const addSourceUrlSql = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/add_community_events_source_url.sql'),
+      'utf8'
+    );
+    const adminSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/admin_schema.sql'), 'utf8');
+    const verifySql = fs.readFileSync(path.resolve(process.cwd(), 'supabase/verify_security_and_rls.sql'), 'utf8');
+    const readmeMd = fs.readFileSync(path.resolve(process.cwd(), 'supabase/README.md'), 'utf8');
+
+    // 8a. Additive, zero-mutation migration invariants
+    const codeOnly = addSourceUrlSql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    assert.match(codeOnly, /ALTER TABLE public\.community_events\s+ADD COLUMN IF NOT EXISTS source_url TEXT;/i);
+    assert.match(codeOnly, /ADD CONSTRAINT community_events_source_url_chk/i);
+    assert.match(codeOnly, /source_url IS NULL\s+OR source_url ~\* '\^https\?:\/\//i);
+    assert.match(codeOnly, /NOTIFY pgrst, 'reload schema';/i);
+    assert.doesNotMatch(
+      codeOnly,
+      /\b(UPDATE\s+|DELETE\s+FROM|DROP\s+TABLE|DROP\s+CONSTRAINT|DROP\s+POLICY|TRUNCATE\s+)/i,
+      'Standalone additive migration must contain zero mutating/destructive DML or DROP statements'
+    );
+    assert.doesNotMatch(
+      codeOnly,
+      /source_url\s*=\s*registration_link/i,
+      'Standalone migration must never copy registration_link into source_url'
+    );
+    assert.match(adminSql, /DO NOT execute this[\s\S]*add_community_events_source_url\.sql/i, 'admin_schema.sql warns existing production DBs');
+    assert.match(readmeMd, /add_community_events_source_url\.sql/, 'README documents the standalone migration');
+
+    // 8b. Resilient verify_security_and_rls.sql (no static source_url column crash, explicit schema_column FAIL)
+    assert.match(verifySql, /'schema_column'/);
+    assert.match(verifySql, /'public',\s*'community_events',\s*'source_url',\s*'text'/);
+    assert.match(verifySql, /to_jsonb\(ce\) ->> 'source_url'/);
+    assert.match(verifySql, /to_jsonb\(cr\) ->> 'source_url'/);
+
+    // 8c. Missing, blank, whitespace, malformed, and valid HTTP(S) event sourceUrl checks
+    const invalidVerifiedUrls = [undefined, '', '   ', 'not-a-url', 'ftp://example.org/evt', 'javascript:alert(1)', 'data:text/html,hi'];
+    for (const badUrl of invalidVerifiedUrls) {
+      assert.ok(
+        validateVerifiedEventMetadata({
+          isVerified: true,
+          verificationDate: 'Verified Dec 16, 2026',
+          verificationSource: 'Official County Notice',
+          sourceUrl: badUrl
+        }),
+        `Verified event must reject invalid/missing sourceUrl: ${String(badUrl)}`
+      );
+    }
+    for (const goodUrl of ['https://www.forsythco.com/events/fair', 'http://example.org/calendar?id=1']) {
+      assert.equal(isSafeHttpUrl(goodUrl, { required: true }), true);
+      assert.equal(
+        validateVerifiedEventMetadata({
+          isVerified: true,
+          verificationDate: 'Verified Dec 16, 2026',
+          verificationSource: 'Official County Notice',
+          sourceUrl: goodUrl
+        }),
+        null,
+        `Verified event must accept valid HTTP(S) sourceUrl: ${goodUrl}`
+      );
+    }
+
+    // 8d. mapEventRow, upsertAdminEvent, and importBaselineEvents preserve source_url separately from registration_link
+    const mappedLegacyNoCol = mapEventRow({
+      id: 'evt-prod-1',
+      title: 'Legacy Prod Event',
+      date: 'Saturday, Dec 19, 2026',
+      time: '9:00 AM',
+      location: 'Cumming Fairgrounds',
+      district: 'Central Cumming',
+      category: 'food',
+      description: 'Food event',
+      organizer: 'Forsyth Partner',
+      contact_phone: '(770) 555-0199',
+      registration_link: 'https://rsvp.example.org/form',
+      is_verified: true,
+      verification_date: 'Verified Dec 10, 2026',
+      verification_source: 'Organizer Email',
+      published: true
+    });
+    assert.equal(mappedLegacyNoCol.sourceUrl, undefined, 'Missing source_url must NEVER fall back to registration_link');
+    assert.equal(mappedLegacyNoCol.registrationLink, 'https://rsvp.example.org/form');
+
+    const originalFrom = supabase.from.bind(supabase);
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+    const capturedImportOptions: unknown[] = [];
+    const importedEventIds: string[] = [];
+
+    try {
+      (supabase as unknown as { from: (table: string) => unknown }).from = (table: string) => {
+        if (table === 'community_events') {
+          return {
+            select: () => ({
+              range: async (from: number) =>
+                from === 0
+                  ? { data: [{ id: 'evt-1' }, { id: 'evt-2' }], error: null }
+                  : { data: [], error: null }
+            }),
+            upsert: (rows: Array<Record<string, unknown>>, options: unknown) => {
+              if (options && typeof options === 'object' && 'ignoreDuplicates' in options) {
+                capturedImportOptions.push(options);
+                for (const r of rows) {
+                  if (typeof r.id === 'string') importedEventIds.push(r.id);
+                }
+                return Promise.resolve({ error: null });
+              }
+              capturedPayloads.push(...rows);
+              return {
+                select: () => ({
+                  single: async () => ({
+                    data: {
+                      ...rows[0],
+                      created_at: '2026-12-01T12:00:00.000Z',
+                      updated_at: '2026-12-02T12:00:00.000Z'
+                    },
+                    error: null
+                  })
+                })
+              };
+            }
+          };
+        }
+        if (table === 'deleted_baseline_events') {
+          return {
+            select: async () => ({ data: [], error: null })
+          };
+        }
+        return originalFrom(table);
+      };
+
+      const saved = await upsertAdminEvent({
+        ...mappedLegacyNoCol,
+        sourceUrl: 'https://official.example.org/announcement',
+        registrationLink: 'https://rsvp.example.org/form'
+      }, 'admin-user-1');
+
+      assert.equal(capturedPayloads[0]?.source_url, 'https://official.example.org/announcement');
+      assert.equal(capturedPayloads[0]?.registration_link, 'https://rsvp.example.org/form');
+      assert.equal(saved.sourceUrl, 'https://official.example.org/announcement');
+      assert.equal(saved.registrationLink, 'https://rsvp.example.org/form');
+
+      const evtImport = await importBaselineEvents('admin-user-1');
+      assert.equal(evtImport.existingSkippedCount, 2);
+      assert.equal(importedEventIds.includes('evt-1'), false, 'Baseline import must never overwrite existing production event evt-1');
+      assert.equal(importedEventIds.includes('evt-2'), false, 'Baseline import must never overwrite existing production event evt-2');
+      for (const opt of capturedImportOptions) {
+        assert.deepEqual(opt, { onConflict: 'id', ignoreDuplicates: true });
+      }
+    } finally {
+      (supabase as unknown as { from: typeof supabase.from }).from = originalFrom;
+    }
+  }
+
+  console.log('All 8 adminAudit & SQL security verification suites passed!');
 }
 
 runTests().catch((err) => {

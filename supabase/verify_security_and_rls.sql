@@ -26,6 +26,11 @@ WITH expected_tables(schema_name, table_name) AS (
     ('public', 'deleted_baseline_resources'),
     ('public', 'deleted_baseline_events')
 ),
+expected_columns(schema_name, table_name, column_name, expected_data_type) AS (
+  VALUES
+    ('public', 'community_resources', 'source_url', 'text'),
+    ('public', 'community_events', 'source_url', 'text')
+),
 expected_policies(
   schema_name,
   table_name,
@@ -722,49 +727,94 @@ checks AS (
 
   UNION ALL
 
-  -- 11. Live data integrity audit: zero verified resources/events missing valid HTTP(S) source_url
+  -- 10b. Required schema columns exist (prevents silent drift such as missing source_url)
   SELECT
-    CASE WHEN bad_res.cnt = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
+    CASE
+      WHEN col.column_name IS NOT NULL AND col.data_type = ecl.expected_data_type THEN 'PASS'
+      ELSE 'FAIL'
+    END AS status,
+    'schema_column' AS check_category,
+    ecl.schema_name || '.' || ecl.table_name || '.' || ecl.column_name AS object_name,
+    CASE
+      WHEN col.column_name IS NULL THEN 'Missing required column ' || ecl.schema_name || '.' || ecl.table_name || '.' || ecl.column_name || ' — run standalone additive migration before full schema audit'
+      WHEN col.data_type <> ecl.expected_data_type THEN 'Column data_type mismatch (expected ' || ecl.expected_data_type || ', actual ' || col.data_type || ')'
+      ELSE 'Column present (' || col.data_type || ', nullable=' || col.is_nullable || ')'
+    END AS detail
+  FROM expected_columns ecl
+  LEFT JOIN information_schema.columns col
+    ON col.table_schema = ecl.schema_name
+   AND col.table_name = ecl.table_name
+   AND col.column_name = ecl.column_name
+
+  UNION ALL
+
+  -- 11. Live data integrity audit: zero verified resources/events missing valid HTTP(S) source_url.
+  -- Uses to_jsonb(row) ->> 'source_url' so PostgreSQL never crashes with ERROR 42703 if source_url
+  -- has not been added yet; missing columns and blank/invalid URLs both explicitly return FAIL.
+  SELECT
+    CASE WHEN bad_res.col_exists AND bad_res.cnt = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
     'data_integrity' AS check_category,
     'public.community_resources.verified_evidence' AS object_name,
-    CASE WHEN bad_res.cnt = 0
-      THEN 'All verified resources have date, source, and HTTP(S) source_url'
-      ELSE bad_res.cnt::text || ' verified resource row(s) missing valid evidence'
+    CASE
+      WHEN NOT bad_res.col_exists THEN
+        'Column source_url is missing on public.community_resources — ' || bad_res.verified_cnt::text || ' verified resource row(s) lack verifiable HTTP(S) source_url'
+      WHEN bad_res.cnt = 0 THEN
+        'All verified resources have date, source, and HTTP(S) source_url'
+      ELSE
+        bad_res.cnt::text || ' verified resource row(s) missing valid evidence'
     END AS detail
   FROM (
-    SELECT COUNT(*) AS cnt
-    FROM public.community_resources
-    WHERE is_verified = true
-      AND (
-        NULLIF(btrim(verification_date), '') IS NULL
-        OR btrim(verification_date) = 'Verification pending'
-        OR NULLIF(btrim(verification_source), '') IS NULL
-        OR NULLIF(btrim(source_url), '') IS NULL
-        OR source_url !~* '^https?://[^\s/$.?#][^\s]*$'
-      )
+    SELECT
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'community_resources' AND column_name = 'source_url'
+      ) AS col_exists,
+      COUNT(*) FILTER (WHERE cr.is_verified = true) AS verified_cnt,
+      COUNT(*) FILTER (
+        WHERE cr.is_verified = true
+          AND (
+            NULLIF(btrim(cr.verification_date), '') IS NULL
+            OR btrim(cr.verification_date) = 'Verification pending'
+            OR NULLIF(btrim(cr.verification_source), '') IS NULL
+            OR NULLIF(btrim(to_jsonb(cr) ->> 'source_url'), '') IS NULL
+            OR (to_jsonb(cr) ->> 'source_url') !~* '^https?://[^\s/$.?#][^\s]*$'
+          )
+      ) AS cnt
+    FROM public.community_resources cr
   ) bad_res
 
   UNION ALL
 
   SELECT
-    CASE WHEN bad_evt.cnt = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
+    CASE WHEN bad_evt.col_exists AND bad_evt.cnt = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
     'data_integrity' AS check_category,
     'public.community_events.verified_evidence' AS object_name,
-    CASE WHEN bad_evt.cnt = 0
-      THEN 'All verified events have date, source, and HTTP(S) source_url'
-      ELSE bad_evt.cnt::text || ' verified event row(s) missing valid evidence'
+    CASE
+      WHEN NOT bad_evt.col_exists THEN
+        'Column source_url is missing on public.community_events — ' || bad_evt.verified_cnt::text || ' verified event row(s) lack verifiable HTTP(S) source_url'
+      WHEN bad_evt.cnt = 0 THEN
+        'All verified events have date, source, and HTTP(S) source_url'
+      ELSE
+        bad_evt.cnt::text || ' verified event row(s) missing valid evidence'
     END AS detail
   FROM (
-    SELECT COUNT(*) AS cnt
-    FROM public.community_events
-    WHERE is_verified = true
-      AND (
-        NULLIF(btrim(verification_date), '') IS NULL
-        OR btrim(verification_date) = 'Verification pending'
-        OR NULLIF(btrim(verification_source), '') IS NULL
-        OR NULLIF(btrim(source_url), '') IS NULL
-        OR source_url !~* '^https?://[^\s/$.?#][^\s]*$'
-      )
+    SELECT
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'community_events' AND column_name = 'source_url'
+      ) AS col_exists,
+      COUNT(*) FILTER (WHERE ce.is_verified = true) AS verified_cnt,
+      COUNT(*) FILTER (
+        WHERE ce.is_verified = true
+          AND (
+            NULLIF(btrim(ce.verification_date), '') IS NULL
+            OR btrim(ce.verification_date) = 'Verification pending'
+            OR NULLIF(btrim(ce.verification_source), '') IS NULL
+            OR NULLIF(btrim(to_jsonb(ce) ->> 'source_url'), '') IS NULL
+            OR (to_jsonb(ce) ->> 'source_url') !~* '^https?://[^\s/$.?#][^\s]*$'
+          )
+      ) AS cnt
+    FROM public.community_events ce
   ) bad_evt
 
   UNION ALL

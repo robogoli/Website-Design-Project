@@ -365,8 +365,12 @@ export const EventForm: React.FC<EventFormProps> = ({
                 value={registrationLink}
                 onChange={(e) => setRegistrationLink(e.target.value)}
                 placeholder="https://..."
+                aria-describedby="evt-reg-help"
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl"
               />
+              <p id="evt-reg-help" className="text-[11px] text-stone-500">
+                Optional attendee RSVP or sign-up link. Never used as verification evidence.
+              </p>
             </div>
 
             <div className="space-y-1">
@@ -448,8 +452,12 @@ export const EventForm: React.FC<EventFormProps> = ({
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
                 placeholder="https://official-organizer.org/events"
+                aria-describedby="evt-source-url-help"
                 className="w-full px-3 py-2 bg-stone-50 border border-stone-300 rounded-xl disabled:opacity-50"
               />
+              <p id="evt-source-url-help" className="text-[11px] text-stone-500">
+                Official organizer page or public announcement confirming event details — distinct from the registration link.
+              </p>
             </div>
           </div>
 

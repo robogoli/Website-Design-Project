@@ -1,10 +1,12 @@
 // Import React for rendering the admin events table with inline publish, edit, and delete controls
 import React, { useEffect, useState } from 'react';
 // Import action icons
-import { Edit2, Trash2, Globe, EyeOff, ExternalLink, ShieldCheck, ShieldOff } from 'lucide-react';
+import { Edit2, Trash2, Globe, EyeOff, ExternalLink, Link2, ShieldCheck, ShieldOff } from 'lucide-react';
 // Import AdminEventRecord type and category label lookup
 import type { AdminEventRecord } from '../../../types/admin';
 import { CATEGORY_LABELS } from '../../../data/mockData';
+// Import shared URL safety validator
+import { isSafeHttpUrl } from '../../../utils/verification';
 // Import shared accessible pagination controls
 import { PaginationControls } from '../../PaginationControls';
 
@@ -91,21 +93,42 @@ export const EventTable: React.FC<EventTableProps> = ({
               const isBusy = busyId === evt.id;
               const isPast = isPastEventDate(evt.date);
               const padY = compactTables ? 'py-2' : 'py-3';
+              const hasValidRegLink = isSafeHttpUrl(evt.registrationLink ?? '', { required: true });
+              const hasValidSourceUrl = isSafeHttpUrl(evt.sourceUrl ?? '', { required: true });
+              const hasFullEvidence =
+                evt.isVerified === true &&
+                Boolean(evt.verificationDate?.trim()) &&
+                evt.verificationDate?.trim() !== 'Verification pending' &&
+                Boolean(evt.verificationSource?.trim()) &&
+                hasValidSourceUrl;
 
               return (
                 <tr key={evt.id} className="hover:bg-stone-50/70 transition-colors">
                   <td className={`px-4 ${padY} min-w-[220px]`}>
                     <div className="flex items-center gap-1.5">
                       <p className="font-semibold text-stone-900 leading-snug">{evt.title}</p>
-                      {evt.registrationLink && /^https?:\/\//i.test(evt.registrationLink.trim()) && (
+                      {hasValidRegLink && (
                         <a
-                          href={evt.registrationLink.trim()}
+                          href={evt.registrationLink!.trim()}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Open registration link"
+                          title="Open attendee registration link (RSVP)"
+                          aria-label={`Open registration link for ${evt.title}`}
                           className="text-amber-900 hover:text-amber-950"
                         >
                           <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      )}
+                      {hasValidSourceUrl && (
+                        <a
+                          href={evt.sourceUrl!.trim()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open public verification source URL"
+                          aria-label={`Open verification source URL for ${evt.title}`}
+                          className="text-emerald-700 hover:text-emerald-900"
+                        >
+                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </a>
                       )}
                     </div>
@@ -129,9 +152,15 @@ export const EventTable: React.FC<EventTableProps> = ({
                   </td>
 
                   <td className={`px-4 ${padY} whitespace-nowrap`}>
-                    <p className={`text-xs font-semibold ${evt.isVerified ? 'text-emerald-700' : 'text-amber-800'}`}>
-                      {evt.isVerified ? 'Verified' : 'Unverified'}
-                    </p>
+                    {hasFullEvidence ? (
+                      <p className="text-xs font-semibold text-emerald-700">Verified</p>
+                    ) : evt.isVerified ? (
+                      <p className="text-xs font-semibold text-amber-800">
+                        {!hasValidSourceUrl ? 'Needs source URL' : 'Incomplete evidence'}
+                      </p>
+                    ) : (
+                      <p className="text-xs font-semibold text-amber-800">Unverified</p>
+                    )}
                     <p className="text-xs font-mono tabular-nums text-stone-500">
                       {evt.verificationDate || 'Pending review'}
                     </p>

@@ -18,6 +18,25 @@ import { PaginationControls } from './PaginationControls';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 // Import privacy-safe UX analytics tracker
 import { uxAnalytics } from '../utils/uxAnalytics';
+// Import shared verification URL safety validator
+import { isSafeHttpUrl } from '../utils/verification';
+
+function hasCompleteEventVerificationEvidence(evt: {
+  isVerified?: boolean;
+  verificationDate?: string;
+  verificationSource?: string;
+  sourceUrl?: string;
+}): boolean {
+  const date = (evt.verificationDate ?? '').trim();
+  const source = (evt.verificationSource ?? '').trim();
+  return (
+    evt.isVerified === true &&
+    Boolean(date) &&
+    date !== 'Verification pending' &&
+    Boolean(source) &&
+    isSafeHttpUrl(evt.sourceUrl ?? '', { required: true })
+  );
+}
 
 // Props interface providing a callback to launch the safe dialing modal
 interface EventsSectionProps {
@@ -575,10 +594,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                     {CATEGORY_LABELS[evt.category] || evt.category}
                   </span>
 
-                  {evt.isVerified === true ? (
+                  {hasCompleteEventVerificationEvidence(evt) ? (
                     <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                      {evt.verificationDate || 'Verified Event'}
+                      {evt.verificationDate}
+                    </span>
+                  ) : evt.isVerified === true ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
+                      Source Link Pending
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
@@ -763,10 +787,15 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                 <span className="text-xs font-mono px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
                   {activeEvent.district}
                 </span>
-                {activeEvent.isVerified === true ? (
+                {hasCompleteEventVerificationEvidence(activeEvent) ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-semibold">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                    {activeEvent.verificationDate || 'Verified Event'}
+                    {activeEvent.verificationDate}
+                  </span>
+                ) : activeEvent.isVerified === true ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
+                    Source Link Pending
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
@@ -807,14 +836,18 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
               </div>
               {activeEvent.isVerified === true && (activeEvent.verificationSource || activeEvent.sourceUrl) && (
                 <div className="flex items-start gap-2 pt-1.5 border-t border-stone-200/80">
-                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  {hasCompleteEventVerificationEvidence(activeEvent) ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  )}
                   <div className="space-y-0.5">
                     {activeEvent.verificationSource && (
                       <p className="text-stone-700">
                         <span className="font-semibold">Verified by:</span> {activeEvent.verificationSource}
                       </p>
                     )}
-                    {activeEvent.sourceUrl && /^https?:\/\//i.test(activeEvent.sourceUrl) && (
+                    {activeEvent.sourceUrl && isSafeHttpUrl(activeEvent.sourceUrl, { required: true }) ? (
                       <a
                         href={activeEvent.sourceUrl}
                         target="_blank"
@@ -824,6 +857,10 @@ export const EventsSection: React.FC<EventsSectionProps> = ({ onCall }) => {
                         <ExternalLink className="w-3 h-3" aria-hidden="true" />
                         <span>View verification source</span>
                       </a>
+                    ) : (
+                      <p className="text-[11px] text-amber-900">
+                        Public verification source URL has not been added yet.
+                      </p>
                     )}
                   </div>
                 </div>

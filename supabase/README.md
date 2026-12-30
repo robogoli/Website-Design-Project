@@ -9,8 +9,9 @@ All SQL files in this directory are **safe and idempotent**. Running them preser
 | File | Category | Purpose |
 | --- | --- | --- |
 | `00_public_core_schema.sql` | **Required** | Public stats, likes, community feedback table, scoped concurrency-safe feedback rate limiting (`community_feedback_rate_limits`), PII trigger, and hardened RPCs. |
+| `add_community_events_source_url.sql` | **Optional / Standalone** | Zero-mutation production upgrade adding nullable `source_url TEXT` and a format-only HTTP(S) CHECK constraint to an existing `community_events` table without altering or downgrading existing rows. |
 | `admin_schema.sql` | **Required** | Admin roles & `is_admin()`, resources & events (with strict NULL/empty-rejecting verification constraints), admin notes, activity logs, `analytics_events`, and all 3 baseline deletion tombstone tables. |
-| `verify_security_and_rls.sql` | **Required (Audit)** | Read-only `SELECT` script verifying exact RLS policy definitions via `pg_policies` and `pg_policy` (schema, table, name, command, roles, permissive/restrictive mode, `USING`, `WITH CHECK`), unexpected policies, grants, functions, validated constraints, triggers, Realtime membership, row hygiene, and an `overall_status` `PASS`/`FAIL` summary row. |
+| `verify_security_and_rls.sql` | **Required (Audit)** | Read-only `SELECT` script verifying required `source_url` columns, exact RLS policy definitions via `pg_policies` and `pg_policy` (schema, table, name, command, roles, permissive/restrictive mode, `USING`, `WITH CHECK`), unexpected policies, grants, functions, validated constraints, triggers, Realtime membership, row hygiene (resilient if `source_url` is missing), and an `overall_status` `PASS`/`FAIL` summary row. |
 | `ux_analytics_schema.sql` | **Optional / Standalone** | Already included inside `admin_schema.sql`. Run only if updating `analytics_events` standalone after `admin_schema.sql` is already deployed. |
 | `baseline_deletion_tracking.sql` | **Optional / Standalone** | Already included inside `admin_schema.sql`. Run only if updating baseline deletion tombstone tables standalone. |
 | `feedback_deletion_tracking.sql` | **Legacy** | Superseded by `admin_schema.sql` and `baseline_deletion_tracking.sql`. Retained for backward compatibility; **do not re-run**. |
@@ -39,6 +40,17 @@ Run **only these 3 files** in order inside the **Supabase Dashboard → SQL Edit
    - If any `data_integrity` or `check_constraint` row reports `FAIL` on an existing project, inspect the flagged rows in Supabase Table Editor, correct them, and re-run `admin_schema.sql` followed by `verify_security_and_rls.sql`.
 
 *(Do not also run `ux_analytics_schema.sql`, `baseline_deletion_tracking.sql`, or `feedback_deletion_tracking.sql` after `admin_schema.sql` — they are already included.)*
+
+### Existing Production Database Missing `community_events.source_url`
+
+Do **not** blindly run `admin_schema.sql` on a production database whose verified events lack `source_url`, because its cleanup step downgrades those rows to `is_verified = false` and clears `verification_date` and `verification_source`. Instead:
+
+1. Back up / export `public.community_events` (CSV/JSON) from Supabase Table Editor.
+2. Run **`verify_security_and_rls.sql`** first (read-only) to capture the baseline audit without hitting `ERROR: 42703`.
+3. Run **`add_community_events_source_url.sql`** to add nullable `source_url TEXT` and the format-only HTTP(S) constraint with zero changes to existing rows.
+4. Re-run **`verify_security_and_rls.sql`** — `schema_column` should now report `PASS`, while `public.community_events.verified_evidence` accurately reports any verified events still missing a valid HTTP(S) `source_url`.
+5. Collect genuine public organizer URLs via the Admin Events form (never substitute `registration_link` or invent URLs) or mark unverifiable events unverified.
+6. Only once verified events have valid evidence (or are reclassified), apply `admin_schema.sql` and confirm zero `FAIL` rows in `verify_security_and_rls.sql`.
 
 ## First Administrator Setup
 

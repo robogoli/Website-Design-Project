@@ -4,6 +4,15 @@
 -- analytics, and administrator records. Invalid verified rows are downgraded
 -- non-destructively (is_verified = false) rather than deleted.
 -- Run after supabase/00_public_core_schema.sql in your Supabase SQL Editor.
+--
+-- WARNING FOR EXISTING PRODUCTION DATABASES:
+--   If `public.community_events` is missing the `source_url` column or has
+--   verified events lacking a valid HTTP(S) `source_url`, DO NOT execute this
+--   script blindly — lines below will downgrade those events to
+--   `is_verified = false` and clear `verification_date` / `verification_source`.
+--   Run `supabase/add_community_events_source_url.sql` first, verify the
+--   database with `supabase/verify_security_and_rls.sql`, and collect genuine
+--   source URLs before running this full migration.
 -- ============================================================================
 
 -- 1. Ensure admin_users table uses user_id as its single primary identity
