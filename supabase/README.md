@@ -56,6 +56,8 @@ Do **not** blindly run `admin_schema.sql` on a production database whose verifie
 5. Collect genuine public organizer URLs via the Admin Events form (never substitute `registration_link` or invent URLs) or mark unverifiable events unverified.
 6. Only once verified events have valid evidence (or are reclassified), apply `admin_schema.sql` and confirm zero `FAIL` rows in `verify_security_and_rls.sql`.
 
+> **URL validation limitations:** The SQL `source_url` pattern checks syntax only. It does **not** verify domain registration, DNS resolution, TLS, or HTTP reachability, and it excludes raw IP addresses, `localhost`, credentials (`user:pass@`), and unencoded non-ASCII internationalized domain names (punycode `xn--...` is required).
+
 ## First Administrator Setup
 
 After creating your non-anonymous administrator user in **Supabase Authentication → Users**, register their `user_id` in `public.admin_users`:

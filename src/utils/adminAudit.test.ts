@@ -599,7 +599,9 @@ async function runTests() {
     assert.match(codeOnly, /ADD CONSTRAINT community_events_source_url_chk/i);
     assert.match(codeOnly, /v_data_type IS DISTINCT FROM 'text'/i, 'Standalone migration verifies existing source_url column type');
     assert.match(codeOnly, /v_norm_actual <> v_norm_expected/i, 'Standalone migration verifies existing constraint definition instead of assuming it matches');
+    assert.match(codeOnly, /IF NOT v_con_validated THEN[\s\S]*NOT VALID\$/i, 'Strips trailing NOT VALID only when convalidated=false before definition comparison');
     assert.match(codeOnly, /RAISE EXCEPTION 'Existing constraint public\.community_events\.community_events_source_url_chk does not match expected definition/i);
+    assert.match(addSourceUrlSql, /URL VALIDATION LIMITATIONS/i, 'Documents syntax-only URL validation limitations');
     assert.match(codeOnly, /\[A-Za-z\]\{2,63\}/, 'Standalone migration enforces real domain TLD rather than bare punctuation hosts');
     assert.match(codeOnly, /NOTIFY pgrst, 'reload schema';/i);
     assert.doesNotMatch(

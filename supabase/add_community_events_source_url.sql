@@ -21,6 +21,13 @@
 --     into `source_url`.
 --   - Does NOT touch any other table, RLS policy, grant, or trigger.
 --
+-- URL VALIDATION LIMITATIONS:
+--   - Checks URL syntax only; does NOT verify DNS/domain registration,
+--     TLS certificates, HTTP status codes, or live reachability.
+--   - Intentionally excludes raw IP addresses (IPv4/IPv6), localhost,
+--     credentials (user:pass@), and non-ASCII internationalized domain names
+--     (IDNs must use punycode `xn--...` labels to match).
+--
 -- NOTE ON STRICT VERIFICATION CONSTRAINT:
 --   `community_events_verification_integrity_chk` (requiring non-null HTTP(S)
 --   `source_url` for verified events) is intentionally NOT applied by this
@@ -100,7 +107,12 @@ BEGIN
         v_con_type;
     END IF;
 
+    -- PostgreSQL appends " NOT VALID" to pg_get_constraintdef(oid) when convalidated = false;
+    -- strip only that suffix so an identical NOT VALID constraint passes comparison and gets validated below.
     v_norm_actual := regexp_replace(btrim(v_con_def), '\s+', ' ', 'g');
+    IF NOT v_con_validated THEN
+      v_norm_actual := regexp_replace(v_norm_actual, '\s+NOT VALID$', '');
+    END IF;
     v_norm_expected := regexp_replace(btrim(v_expected_def), '\s+', ' ', 'g');
 
     IF v_norm_actual <> v_norm_expected THEN
