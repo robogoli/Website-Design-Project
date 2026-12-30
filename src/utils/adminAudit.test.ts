@@ -597,7 +597,10 @@ async function runTests() {
       .join('\n');
     assert.match(codeOnly, /ALTER TABLE public\.community_events\s+ADD COLUMN IF NOT EXISTS source_url TEXT;/i);
     assert.match(codeOnly, /ADD CONSTRAINT community_events_source_url_chk/i);
-    assert.match(codeOnly, /source_url IS NULL\s+OR source_url ~\* '\^https\?:\/\//i);
+    assert.match(codeOnly, /v_data_type IS DISTINCT FROM 'text'/i, 'Standalone migration verifies existing source_url column type');
+    assert.match(codeOnly, /v_norm_actual <> v_norm_expected/i, 'Standalone migration verifies existing constraint definition instead of assuming it matches');
+    assert.match(codeOnly, /RAISE EXCEPTION 'Existing constraint public\.community_events\.community_events_source_url_chk does not match expected definition/i);
+    assert.match(codeOnly, /\[A-Za-z\]\{2,63\}/, 'Standalone migration enforces real domain TLD rather than bare punctuation hosts');
     assert.match(codeOnly, /NOTIFY pgrst, 'reload schema';/i);
     assert.doesNotMatch(
       codeOnly,
@@ -611,6 +614,7 @@ async function runTests() {
     );
     assert.match(adminSql, /DO NOT execute this[\s\S]*add_community_events_source_url\.sql/i, 'admin_schema.sql warns existing production DBs');
     assert.match(readmeMd, /add_community_events_source_url\.sql/, 'README documents the standalone migration');
+    assert.match(readmeMd, /Mutates Existing Rows\/Policies\?/i, 'README distinguishes additive vs mutating scripts');
 
     // 8b. Resilient verify_security_and_rls.sql (no static source_url column crash, explicit schema_column FAIL)
     assert.match(verifySql, /'schema_column'/);

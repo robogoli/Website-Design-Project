@@ -1,20 +1,24 @@
 # CivicBridge Supabase SQL Migrations & Verification Guide
 
-All SQL files in this directory are **safe and idempotent**. Running them preserves existing community resources, events, feedback, analytics, and administrator records. If an existing verified resource or event lacks required supporting evidence (`verification_date`, `verification_source`, or a valid HTTP(S) `source_url`), the migration **downgrades it to `is_verified = false`** and clears incomplete verification fields rather than deleting the row.
+SQL scripts in this directory fall into **three distinct safety categories** — review the category before executing anything against a live database:
+
+1. **Read-Only Audit (`verify_security_and_rls.sql`):** `SELECT`-only inspection script. Modifies no tables, rows, constraints, or policies.
+2. **Additive, Non-Data-Mutating Migration (`add_community_events_source_url.sql`):** Adds nullable `community_events.source_url TEXT` and a strict format-only HTTP(S) `CHECK` constraint (fails safely if an existing constraint definition differs). Performs **zero** row `UPDATE`s, `DELETE`s, downgrades, or policy/constraint drops.
+3. **Full Schema & Hardening Scripts (`00_public_core_schema.sql`, `admin_schema.sql`, `ux_analytics_schema.sql`, `baseline_deletion_tracking.sql`, `feedback_deletion_tracking.sql`):** Idempotent for target schema creation, **but DO modify existing records, constraints, triggers, and RLS policies** (for example, `admin_schema.sql` drops and recreates policies/constraints, clears invalid URLs, and **downgrades** verified resources/events lacking valid `verification_date`, `verification_source`, or HTTP(S) `source_url` to `is_verified = false`). Do **not** run `admin_schema.sql` solely to repair a missing `community_events.source_url` column on production.
 
 > **Important:** Nothing in this repository executes SQL automatically against your live Supabase project. Live database security is **not verified** until you execute the required scripts below and confirm zero `FAIL` rows in `verify_security_and_rls.sql`.
 
 ## File Classification
 
-| File | Category | Purpose |
-| --- | --- | --- |
-| `00_public_core_schema.sql` | **Required** | Public stats, likes, community feedback table, scoped concurrency-safe feedback rate limiting (`community_feedback_rate_limits`), PII trigger, and hardened RPCs. |
-| `add_community_events_source_url.sql` | **Optional / Standalone** | Zero-mutation production upgrade adding nullable `source_url TEXT` and a format-only HTTP(S) CHECK constraint to an existing `community_events` table without altering or downgrading existing rows. |
-| `admin_schema.sql` | **Required** | Admin roles & `is_admin()`, resources & events (with strict NULL/empty-rejecting verification constraints), admin notes, activity logs, `analytics_events`, and all 3 baseline deletion tombstone tables. |
-| `verify_security_and_rls.sql` | **Required (Audit)** | Read-only `SELECT` script verifying required `source_url` columns, exact RLS policy definitions via `pg_policies` and `pg_policy` (schema, table, name, command, roles, permissive/restrictive mode, `USING`, `WITH CHECK`), unexpected policies, grants, functions, validated constraints, triggers, Realtime membership, row hygiene (resilient if `source_url` is missing), and an `overall_status` `PASS`/`FAIL` summary row. |
-| `ux_analytics_schema.sql` | **Optional / Standalone** | Already included inside `admin_schema.sql`. Run only if updating `analytics_events` standalone after `admin_schema.sql` is already deployed. |
-| `baseline_deletion_tracking.sql` | **Optional / Standalone** | Already included inside `admin_schema.sql`. Run only if updating baseline deletion tombstone tables standalone. |
-| `feedback_deletion_tracking.sql` | **Legacy** | Superseded by `admin_schema.sql` and `baseline_deletion_tracking.sql`. Retained for backward compatibility; **do not re-run**. |
+| File | Category | Mutates Existing Rows/Policies? | Purpose |
+| --- | --- | --- | --- |
+| `00_public_core_schema.sql` | **Required** | **Yes** (remediates invalid feedback rows; drops & recreates policies/constraints) | Public stats, likes, community feedback table, scoped concurrency-safe feedback rate limiting (`community_feedback_rate_limits`), PII trigger, and hardened RPCs. |
+| `add_community_events_source_url.sql` | **Optional / Standalone** | **No** (additive only; fails safely on mismatched existing constraint) | Zero-mutation production upgrade adding nullable `source_url TEXT` and a strict format-only HTTP(S) CHECK constraint to an existing `community_events` table without altering or downgrading existing rows. |
+| `admin_schema.sql` | **Required** | **Yes** (clears invalid URLs, downgrades unverifiable verified rows, drops & recreates policies/constraints/triggers) | Admin roles & `is_admin()`, resources & events (with strict NULL/empty-rejecting verification constraints), admin notes, activity logs, `analytics_events`, and all 3 baseline deletion tombstone tables. |
+| `verify_security_and_rls.sql` | **Required (Audit)** | **No** (strictly read-only `SELECT`) | Read-only verification of required `source_url` columns, exact RLS policy definitions via `pg_policies` and `pg_policy`, unexpected policies, grants, functions, validated constraints, triggers, Realtime membership, strict URL row hygiene (resilient if `source_url` is missing), and an `overall_status` `PASS`/`FAIL` summary row. |
+| `ux_analytics_schema.sql` | **Optional / Standalone** | **Yes** (replaces analytics policies/constraints/trigger) | Already included inside `admin_schema.sql`. Run only if updating `analytics_events` standalone after `admin_schema.sql` is already deployed. |
+| `baseline_deletion_tracking.sql` | **Optional / Standalone** | **Yes** (replaces tombstone policies) | Already included inside `admin_schema.sql`. Run only if updating baseline deletion tombstone tables standalone. |
+| `feedback_deletion_tracking.sql` | **Legacy** | **Yes** (replaces feedback tombstone policy) | Superseded by `admin_schema.sql` and `baseline_deletion_tracking.sql`. Retained for backward compatibility; **do not re-run**. |
 
 ## Execution Order
 

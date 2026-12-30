@@ -777,7 +777,7 @@ checks AS (
             OR btrim(cr.verification_date) = 'Verification pending'
             OR NULLIF(btrim(cr.verification_source), '') IS NULL
             OR NULLIF(btrim(to_jsonb(cr) ->> 'source_url'), '') IS NULL
-            OR (to_jsonb(cr) ->> 'source_url') !~* '^https?://[^\s/$.?#][^\s]*$'
+            OR (to_jsonb(cr) ->> 'source_url') !~* '^https?://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?([/?#][^\s]*)?$'
           )
       ) AS cnt
     FROM public.community_resources cr
@@ -811,7 +811,7 @@ checks AS (
             OR btrim(ce.verification_date) = 'Verification pending'
             OR NULLIF(btrim(ce.verification_source), '') IS NULL
             OR NULLIF(btrim(to_jsonb(ce) ->> 'source_url'), '') IS NULL
-            OR (to_jsonb(ce) ->> 'source_url') !~* '^https?://[^\s/$.?#][^\s]*$'
+            OR (to_jsonb(ce) ->> 'source_url') !~* '^https?://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?([/?#][^\s]*)?$'
           )
       ) AS cnt
     FROM public.community_events ce
